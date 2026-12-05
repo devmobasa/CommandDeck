@@ -75,14 +75,14 @@ Answers are cached for twenty seconds. They dim a row, mark it checked, or
 leave out a System row whose guard fails.
 
 An Omarchy row's action runs as a login shell in the user session, not in the
-daemon's sandbox: `systemd-run --user --wait` starts it as a transient service,
-as from Omarchy's own menu. In the daemon, `NoNewPrivileges` would block `sudo`
-and `pkexec`, the root file system is read-only, files would be created with
-`UMask=0077`, and a daemon restart would kill the command. The daemon waits up
-to five minutes for its exit status and error output, which are the action's
-result, and the service manager stops a command still running a few seconds
-after that. Apps that Omarchy's launchers start through `uwsm-app`
-run in their own units and keep running.
+daemon's sandbox: `systemd-run --user` starts it as a transient service. In the
+daemon, `NoNewPrivileges` would block `sudo` and `pkexec`, the root file
+system is read-only, files would be created with `UMask=0077`, and a daemon
+restart would kill the command. As with Omarchy's own menu, the action is done
+once the command has started: many rows open a terminal or a window that stays
+open, such as an install, so the daemon neither waits for the command nor limits
+how long it runs. The command's output goes to the user journal. A command that
+cannot start fails the action.
 
 Omarchy System rows are the rows listed in the System menu, by their ID or by
 a `parent` field in your menu extension. Those other than About, Screensaver,
