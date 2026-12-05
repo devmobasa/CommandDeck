@@ -7,8 +7,8 @@ namespace CommandDeck;
 // Live state for Omarchy menu rows. A row's `when` guard that fails marks it
 // unavailable; its `checked` condition that holds marks it checked. Both are
 // bash conditions from Omarchy's own menu files, the same trust as the row's
-// action. Like Omarchy's menu, the conditions a search needs run as one login
-// bash batch, bounded in time, memory and output, and answers are cached by
+// action. The conditions a search needs run as one Bash batch with the daemon's
+// session environment, bounded in time, memory and output. Answers are cached by
 // condition text. A search waits briefly for a condition it has never run and
 // otherwise uses the previous answers while a refresh runs; the query is never
 // passed in. A batch that answers nothing (it timed out or failed) is cached
@@ -172,7 +172,10 @@ public sealed class OmarchyMenuState : IDisposable
 
         try
         {
-            var result = await _run( "/bin/bash", ["-lc", Script( conditions )], BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
+            // Menu checks run during search. Skip login files and the startup
+            // file that non-interactive Bash can read from BASH_ENV.
+            string[] arguments = ["-u", "BASH_ENV", "/bin/bash", "-c", Script( conditions )];
+            var result = await _run( "/usr/bin/env", arguments, BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
                 .ConfigureAwait( false );
 
             var now = _time.GetUtcNow( );

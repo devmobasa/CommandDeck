@@ -27,7 +27,7 @@ public static partial class Program
     }
 
     // Omarchy rows indexed with `when` and `checked` come back from a catalog
-    // search marked from one bounded login-bash batch: a failed guard dims the
+    // search marked from one bounded Bash batch: a failed guard dims the
     // row and halves its score, a holding check marks it, and an `exit` or a
     // stdin read in one condition cannot spoil the others. Answers are cached,
     // and stale ones are served at once while a refresh runs.
@@ -77,9 +77,8 @@ public static partial class Program
             var rows = await SearchModeAsync( );
             Equal( 1, runner.Calls.Count );
 
-            Equal( "-lc", runner
-                .Calls[0]
-                .Arguments[0] );
+            Equal( "/usr/bin/env", runner.Calls[0].File );
+            True( runner.Calls[0].Arguments.SkipLast( 1 ).SequenceEqual( ["-u", "BASH_ENV", "/bin/bash", "-c"] ) );
 
             True( runner.Calls[0].Limits is { ClearEnvironment: false, MaximumMemoryBytes: > 0 } );
 
@@ -122,6 +121,62 @@ public static partial class Program
             }
 
             Equal( 2, runner.Calls.Count );
+        }
+        finally
+        {
+            Directory.Delete( root, recursive: true );
+        }
+    }
+
+    private static async Task OmarchyMenuStateSkipsStartupFilesAsync( )
+    {
+        if ( !OperatingSystem.IsLinux( ) || !File.Exists( "/bin/bash" ) || !File.Exists( "/usr/bin/env" ) )
+        {
+            throw new SpecSkippedException( "This fixture requires Linux bash and env." );
+        }
+
+        var root = SpecTemporaryFiles.CreateDirectory( "commanddeck-omarchy-startup-" ).FullName;
+
+        try
+        {
+            var startup = Path.Combine( root, "bash-env" );
+            await File.WriteAllTextAsync( Path.Combine( root, ".bash_profile" ), "touch login-ran\n" );
+            await File.WriteAllTextAsync( startup, "touch bash-env-ran\n" );
+
+            ValueTask<ProcessResult> RunAsync( string file, IReadOnlyList<string> arguments, TimeSpan timeout, ProcessExecutionLimits limits,
+                CancellationToken cancellationToken )
+            {
+                ProcessExecutionLimits fixtureLimits = new( )
+                {
+                    MaximumMemoryBytes = limits.MaximumMemoryBytes,
+                    MaximumStandardOutputBytes = limits.MaximumStandardOutputBytes,
+                    MaximumStandardErrorBytes = limits.MaximumStandardErrorBytes,
+                    EnvironmentVariables = new Dictionary<string, string>( StringComparer.Ordinal )
+                    {
+                        [EnvironmentVariableNames.Home] = root,
+                        [EnvironmentVariableNames.ExecutablePath] = "/usr/bin:/bin",
+                        ["BASH_ENV"] = startup,
+                        ["COMMANDDECK_MENU_TEST"] = "available"
+                    }
+                };
+
+                return ProcessRunner.RunBoundedAsync( file, arguments, root, timeout, fixtureLimits, cancellationToken );
+            }
+
+            using OmarchyMenuState state = new( RunAsync, wait: TimeSpan.FromSeconds( 10 ) );
+            SearchResult row = new( )
+            {
+                Id = "omarchy:test",
+                Title = "Test menu row",
+                Kind = ResultKinds.Omarchy,
+                SourceId = SourceIds.OmarchyControl,
+                Metadata = new( StringComparer.Ordinal ) { [ResultMetadataKeys.OmarchyCheckedCondition] = "[[ $COMMANDDECK_MENU_TEST == available ]]" }
+            };
+
+            var rows = await state.ApplyAsync( [row], default );
+            Equal( "true", rows[0].Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyChecked ) );
+            True( !File.Exists( Path.Combine( root, "login-ran" ) ) );
+            True( !File.Exists( Path.Combine( root, "bash-env-ran" ) ) );
         }
         finally
         {

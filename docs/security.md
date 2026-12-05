@@ -66,11 +66,12 @@ Omarchy menu rows can carry `when` and `checked` bash conditions from Omarchy's
 own menu files and your menu extension file, the same trust as the row's action.
 With Omarchy menu state on (Settings > Search; until chosen there it follows
 `search.omarchyMenuState`, which is on by default), the conditions of the first
-Omarchy rows a search returns run as one login bash batch: each in its own
-subshell with stdin from `/dev/null` and output discarded, the batch limited to
-five seconds, 256 MiB and bounded output, and cancelled on shutdown. The query is
-never part of the batch. Answers are cached for twenty seconds; they only dim a
-row or mark it checked.
+Omarchy rows a search returns run in one Bash batch using the daemon's session
+environment. The shell skips startup files and clears `BASH_ENV`. Each
+condition runs in its own subshell with stdin from `/dev/null` and its output
+discarded. The batch has a five-second timeout, a 256 MiB address-space cap, and
+bounded output, and shutdown cancels it. The query never enters the batch.
+Answers are cached for twenty seconds and only dim a row or mark it checked.
 
 An Omarchy row's action runs as a login shell in the user session, not in the
 daemon's sandbox: `systemd-run --user --wait` starts it as a transient service,
