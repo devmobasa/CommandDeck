@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 
 namespace CommandDeck;
 
@@ -9,8 +8,6 @@ namespace CommandDeck;
 internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWindowFocus? windowFocus = null, OmarchyMenuState? omarchyState = null )
     : ILinuxActionHandler
 {
-    private const int ShellTimeoutMinutes = 5;
-
     private const string TrueValue = "true";
 
     private static readonly string[] OwnedKinds =
@@ -205,18 +202,9 @@ internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWi
         // A request cancelled during the guard check never starts the command.
         cancellationToken.ThrowIfCancellationRequested( );
 
-        var run = await ManagedLaunch
-            .RunInSessionAsync( new DesktopEntryCommand { Executable = "/bin/sh", Arguments = ["-lc", command] }, TimeSpan.FromMinutes( ShellTimeoutMinutes ),
-                cancellationToken )
+        return await ManagedLaunch
+            .StartInSessionAsync( new DesktopEntryCommand { Executable = "/bin/sh", Arguments = ["-lc", command] }, cancellationToken )
             .ConfigureAwait( false );
-
-        var exceeded = run.OutputLimitExceeded || run.StandardErrorLimitExceeded;
-        if ( run is { ExitCode: 0, TimedOut: false } && !exceeded )
-        {
-            return ActionExecutionResult.Success( );
-        }
-
-        return ActionExecutionResult.Failure( GetShellFailureMessage( run, exceeded ), $"```\n{run.StandardError}\n```" );
     }
 
     private static bool IsGioLaunchAvailable( [NotNullWhen( true )] string? desktopFile )
@@ -247,20 +235,5 @@ internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWi
         }
 
         return desktopId;
-    }
-
-    private static string GetShellFailureMessage( ProcessResult result, bool exceeded )
-    {
-        if ( exceeded )
-        {
-            return "Command exceeded its output limit.";
-        }
-
-        if ( result.TimedOut )
-        {
-            return "Command timed out.";
-        }
-
-        return $"Command exited with {result.ExitCode.ToString( CultureInfo.InvariantCulture )}.";
     }
 }

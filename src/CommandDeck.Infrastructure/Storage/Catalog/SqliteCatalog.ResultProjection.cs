@@ -240,7 +240,9 @@ public sealed partial class SqliteCatalog
                 }
                 else
                 {
-                    // A System row that can end the session asks first.
+                    // A System row that can end the session asks first. The launcher
+                    // closes once the command starts, as Omarchy's menu does: most
+                    // open a terminal, a window, or a menu it would cover.
                     var asksFirst = values.GetValueOrDefault( ActionArgumentNames.Confirm ) == "true";
 
                     actions.Add( new CommandAction
@@ -250,7 +252,8 @@ public sealed partial class SqliteCatalog
                         Kind = ActionKinds.RunTrustedShell,
                         Arguments = values,
                         IsDestructive = asksFirst,
-                        RequiresConfirmation = asksFirst
+                        RequiresConfirmation = asksFirst,
+                        CloseAfterAction = true
                     } );
                 }
 

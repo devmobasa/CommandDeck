@@ -534,6 +534,16 @@ back one level, which restores the previous query and selection. A nested
 submenu adds a level. Shift+Escape returns to Home, and a closed submenu
 search is not kept for reopening.
 
+## Running Omarchy rows
+
+An Omarchy row starts its command in your session and closes the launcher once
+the command has started, as Omarchy's own menu closes, even when **Hide after
+opening an item** is off. Many rows open a terminal, a window, or another menu
+that the launcher would cover, such as an install. CommandDeck does not wait for
+the command, so one that starts and then fails shows no error here; its output
+is in the user journal (`journalctl --user`). A command that cannot start, or a
+System row its guard refuses, keeps the launcher open to show the error.
+
 ## Omarchy System rows
 
 The rows of Omarchy's System menu are searchable like other menu rows, so

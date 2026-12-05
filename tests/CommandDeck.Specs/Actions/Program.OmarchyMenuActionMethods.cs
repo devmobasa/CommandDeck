@@ -4,10 +4,10 @@ public static partial class Program
 {
     // A menu action needs the session's privileges, writable root, and umask,
     // and must outlive a daemon restart, so it never runs in the daemon:
-    // systemd-run starts it in the user session and waits for it, and its exit
-    // status and output stay the action's result. uwsm-app cannot wait, so it
-    // is never asked. The fake launchers record their argv and never start the
-    // command.
+    // systemd-run starts it in the user session and the action returns once it
+    // has started, as from Omarchy's menu, so a terminal or window it opens
+    // never holds the launcher. uwsm-app is never asked. The fake launchers
+    // record their argv and never start the command.
     private static async Task OmarchyMenuActionsRunInTheUserSessionAsync( )
     {
         if ( !OperatingSystem.IsLinux( ) )
@@ -40,24 +40,26 @@ public static partial class Program
             var row = (await coordinator.SearchAsync( new SearchRequest { OmarchyMenuId = "style" }, default )).Single( );
 
             var run = row.Actions.Single( );
+            True( run.CloseAfterAction, "the launcher closes once the command starts, whatever the ordinary action preference" );
             var outcome = await new LinuxActionExecutor( ).ExecuteAsync( row, run, string.Empty, default );
-            True( outcome.Succeeded, "the session run's exit status is the action's result" );
+            True( outcome.Succeeded, "a started command is the action's success" );
             True( !File.Exists( ran ), "the daemon never runs the command itself" );
 
             // One literal argument; the service manager reads "$$" as "$" and
-            // expands no % specifier. The unit stops 5 s after the 5-minute wait.
+            // expands no % specifier. Nothing waits for the command or limits it.
             Equal(
-                "systemd-run|--user|--quiet|--collect|--wait|--pipe|--property=ExitType=cgroup|--property=RuntimeMaxSec=305|" +
+                "systemd-run|--user|--quiet|--collect|--service-type=exec|" +
                 ($"--|/bin/sh|-lc|choice=$$(synthetic-picker); [[ -n $$choice ]] && " +
                     $"synthetic-apply \"$$choice\" %h; : > '{ran}'\n"),
                 await File.ReadAllTextAsync( capture ) );
 
-            await WriteExecutableAsync( sessionRun, ArgvRecorder( capture ) + "\necho 'no choice' >&2\nexit 3\n" );
+            // A command that cannot start is still reported.
+            await WriteExecutableAsync( sessionRun, ArgvRecorder( capture ) + "\necho 'no such unit' >&2\nexit 3\n" );
 
             var failed = await new LinuxActionExecutor( ).ExecuteAsync( row, run, string.Empty, default );
             True( !failed.Succeeded );
-            Equal( "Command exited with 3.", failed.Message );
-            True( failed.DetailMarkdown!.Contains( "no choice", StringComparison.Ordinal ) );
+            Equal( "'systemd-run' exited with code 3.", failed.Message );
+            True( failed.DetailMarkdown!.Contains( "no such unit", StringComparison.Ordinal ) );
             File.Delete( sessionRun );
             var unavailable = await new LinuxActionExecutor( ).ExecuteAsync( row, run, string.Empty, default );
             True( !unavailable.Succeeded );

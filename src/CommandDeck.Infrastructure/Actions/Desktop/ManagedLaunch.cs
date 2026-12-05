@@ -3,14 +3,11 @@ using System.Globalization;
 namespace CommandDeck;
 
 // Process launches shared by the action handlers: a detached application under
-// uwsm-app or systemd-run, a bounded run whose exit code is the result, and the
-// same bounded run in the user session.
+// uwsm-app or systemd-run, a bounded run whose exit code is the result, and a
+// command started in the user session.
 internal static class ManagedLaunch
 {
-    private const int SessionStopMarginSeconds = 5;
     private const int LaunchTimeoutSeconds = 15;
-
-    private static readonly TimeSpan SessionStopMargin = TimeSpan.FromSeconds( SessionStopMarginSeconds );
 
     public static async ValueTask<ActionExecutionResult> LaunchApplicationAsync( DesktopEntryCommand command, bool terminal,
         CancellationToken cancellationToken )
@@ -82,29 +79,24 @@ internal static class ManagedLaunch
         return ActionExecutionResult.Failure( message, FormatLaunchError( result ) );
     }
 
-    // Runs outside the daemon's sandbox (a read-only root, NoNewPrivileges,
-    // UMask=0077) and outside its cgroup, so a daemon restart does not kill it:
-    // the user's service manager starts a transient service, and --wait
-    // and --pipe return its exit status and output. With ExitType=cgroup the
-    // wait lasts until every process the command started in its own unit has
-    // exited. Stopping the local client would leave the unit running, so
-    // RuntimeMaxSec stops it just after the wait's bound, which reports the
-    // timeout first; a cancelled wait leaves it to the same bound. Omarchy's
-    // launchers hand apps to uwsm-app through setsid, into units of their own
-    // that neither keep this unit running nor stop with it.
-    public static ValueTask<ProcessResult> RunInSessionAsync( DesktopEntryCommand command, TimeSpan timeout, CancellationToken cancellationToken )
+    // Starts a command outside the daemon's sandbox (a read-only root,
+    // NoNewPrivileges, UMask=0077) and outside its cgroup, so a daemon restart
+    // does not stop it: the user's service manager runs it as a transient
+    // service, and its output goes to the user journal. It returns once the
+    // command has started, as Omarchy's own menu does. Commands often open a
+    // terminal or a window that stays open, through a whole install for one,
+    // so a wait for the command would hold the launcher open over it and could
+    // stop it at a time limit. --service-type=exec reports a command that
+    // cannot start.
+    public static ValueTask<ActionExecutionResult> StartInSessionAsync( DesktopEntryCommand command, CancellationToken cancellationToken )
     {
         if ( !ProcessRunner.ExistsOnPath( SystemdCommandNames.Run ) )
         {
-            throw new InvalidOperationException( "systemd-run is unavailable to run the command in the user session." );
+            return ValueTask.FromResult( ActionExecutionResult.Failure( "systemd-run is unavailable to run the command in the user session." ) );
         }
 
-        var runtimeLimit = ( long ) Math.Ceiling( (timeout + SessionStopMargin).TotalSeconds );
-
-        return ProcessRunner.RunAsync( SystemdCommandNames.Run, [
-            "--user", "--quiet", "--collect", "--wait", "--pipe", "--property=ExitType=cgroup",
-            $"--property=RuntimeMaxSec={runtimeLimit.ToString( CultureInfo.InvariantCulture )}", "--", .. LiteralWords( command )
-        ], null, null, timeout, cancellationToken );
+        return RunAndReportAsync( SystemdCommandNames.Run, ["--user", "--quiet", "--collect", "--service-type=exec", "--", .. LiteralWords( command )],
+            null, cancellationToken, TimeSpan.FromSeconds( LaunchTimeoutSeconds ) );
     }
 
     private static string GetLaunchFailureMessage( string executable, ProcessResult result, bool exceeded )
