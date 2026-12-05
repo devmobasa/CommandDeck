@@ -82,7 +82,7 @@ internal sealed record ExcludedFolderRule( string Id, string Source, string Lexi
 public sealed class ExcludedFolderRules
 {
     // A new version reconciles the index once, when what a rule matches changes.
-    private const string FingerprintVersion = "excluded-folders-v3";
+    private const string FingerprintVersion = "excluded-folders-v4";
 
     private ExcludedFolderRules( IReadOnlyList<ExcludedFolderRule> rules, IReadOnlyList<ExcludedNameRule> names, IReadOnlyList<ExcludedScopeRule> scopes,
         string? transientFilesId, string? cacheDirectoryTagsId )
@@ -146,6 +146,7 @@ public sealed class ExcludedFolderRules
 
                     break;
                 case BuiltInExclusionKind.AppCaches:
+                case BuiltInExclusionKind.VersionedFolders:
                     AddScopeRules( scopes, exclusion, home );
 
                     break;
@@ -177,20 +178,26 @@ public sealed class ExcludedFolderRules
         }
     }
 
-    // A scope folder that resolves to home or above is skipped like a folder.
     private static void AddScopeRules( List<ExcludedScopeRule> scopes, BuiltInExclusion exclusion, string home )
     {
         var names = exclusion.Names.ToHashSet( StringComparer.Ordinal );
 
         foreach ( var scope in ResolveAll( exclusion, home ) )
         {
-            var canonical = ResolveCanonical( scope );
-            if ( !IsHomeOrAncestor( canonical, home ) )
+            if ( TryResolveScope( scope, home, out var canonical ) )
             {
                 var display = BuiltInExclusions.DescribeScope( exclusion, scope );
-                scopes.Add( new ExcludedScopeRule( exclusion.Id, display, scope, canonical, names ) { TopLevel = exclusion.TopLevel } );
+                scopes.Add( new ExcludedScopeRule( exclusion.Id, display, scope, canonical, names, exclusion.Kind ) { TopLevel = exclusion.TopLevel } );
             }
         }
+    }
+
+    // A scope folder that resolves to home or above is skipped like a folder.
+    internal static bool TryResolveScope( string scope, string home, out string? canonical )
+    {
+        canonical = ResolveCanonical( scope );
+
+        return !IsHomeOrAncestor( canonical, home );
     }
 
     private static IReadOnlyList<string> ResolveAll( BuiltInExclusion exclusion, string home ) =>
@@ -223,7 +230,7 @@ public sealed class ExcludedFolderRules
     internal ExcludedFolderRule? Match( string path, string lexicalRoot, string canonicalRoot, bool directory ) =>
         MatchUser( path ) ?? MatchBuiltIn( path, lexicalRoot, canonicalRoot, directory );
 
-    // The rule text of a built-in name, app cache or transient file rule
+    // The rule text of a built-in name, scope or transient file rule
     // matching the path below the indexed folder, or null.
     internal string? MatchPattern( string path, string lexicalRoot, string canonicalRoot, bool directory )
     {
@@ -312,7 +319,8 @@ public sealed class ExcludedFolderRules
         foreach ( var rule in ordered )
         {
             text.Append( "scope\0" ).Append( rule.Id ).Append( '\0' ).Append( rule.LexicalScope ).Append( '\0' ).Append( rule.CanonicalScope ).Append( '\0' )
-                .Append( rule.TopLevel ).Append( '\0' ).AppendJoin( '/', rule.Names.Order( StringComparer.Ordinal ) ).Append( '\n' );
+                .Append( rule.Kind ).Append( '\0' ).Append( rule.TopLevel ).Append( '\0' )
+                .AppendJoin( '/', rule.Names.Order( StringComparer.Ordinal ) ).Append( '\n' );
         }
 
         return text.Append( "files\0" ).Append( transientFilesId ).Append( "\ntags\0" ).Append( cacheDirectoryTagsId ).ToString( );

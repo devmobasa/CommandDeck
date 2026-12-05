@@ -44,10 +44,10 @@ internal sealed record ExcludedNameRule( string Id, string Display, IReadOnlyLis
         folder.Length > root.Length && ExcludedFolderPaths.IsSameOrDescendant( root, folder );
 }
 
-// Folders with one of the names inside any app folder of a scope, such as
-// ~/.config/<app>/…/Cache, or only directly inside it when TopLevel is set.
-// The matched folder must lie below the indexed folder.
-internal sealed record ExcludedScopeRule( string Id, string Display, string LexicalScope, string? CanonicalScope, IReadOnlySet<string> Names )
+// App caches match inside an app folder in the scope. Versioned installs match
+// directly inside the scope. Either match must lie below the indexed folder.
+internal sealed record ExcludedScopeRule( string Id, string Display, string LexicalScope, string? CanonicalScope, IReadOnlySet<string> Names,
+    BuiltInExclusionKind Kind )
 {
     public bool TopLevel { get; init; }
 
@@ -62,23 +62,55 @@ internal sealed record ExcludedScopeRule( string Id, string Display, string Lexi
             return false;
         }
 
-        // The first component is the app folder; a match is a folder below it.
-        var start = path.IndexOf( '/', scope.Length + 1 );
+        var versioned = Kind == BuiltInExclusionKind.VersionedFolders;
+        var start = versioned ? scope.Length : path.IndexOf( '/', scope.Length + 1 );
 
         while ( start >= 0 )
         {
             var next = path.IndexOf( '/', start + 1 );
             var end = next < 0 ? path.Length : next;
 
-            if ( (next >= 0 || directory) && Names.Contains( path[(start + 1)..end] ) && IsBelowRoot( path[..end], lexicalRoot, canonicalRoot ) )
+            if ( (next >= 0 || directory) && MatchesName( path[(start + 1)..end] ) && IsBelowRoot( path[..end], lexicalRoot, canonicalRoot ) )
             {
                 return true;
             }
 
-            start = TopLevel ? -1 : next;
+            start = TopLevel || versioned ? -1 : next;
         }
 
         return false;
+    }
+
+    private bool MatchesName( string name ) => Kind == BuiltInExclusionKind.VersionedFolders
+        ? MatchesVersionedFolderName( name, Names )
+        : Names.Contains( name );
+
+    public static bool MatchesVersionedFolderName( string name, IEnumerable<string> products ) =>
+        products.Any( product => IsVersionedName( name, product ) );
+
+    private static bool IsVersionedName( string name, string product )
+    {
+        if ( name.Length <= product.Length + 1 || !name.StartsWith( product, StringComparison.Ordinal ) || name[product.Length] != '-' )
+        {
+            return false;
+        }
+
+        var version = name.AsSpan( product.Length + 1 );
+        if ( !version.Contains( '.' ) )
+        {
+            return false;
+        }
+
+        foreach ( var component in version.Split( '.' ) )
+        {
+            var digits = version[component];
+            if ( digits.IsEmpty || digits.ContainsAnyExceptInRange( '0', '9' ) )
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsBelowRoot( string folder, string lexicalRoot, string canonicalRoot ) =>

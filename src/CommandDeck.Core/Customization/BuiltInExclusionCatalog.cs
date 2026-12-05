@@ -74,7 +74,15 @@ internal static class BuiltInExclusionCatalog
         Folder( Ids.AspireLogs, Categories.Caches, ExclusionBase.Home, ".aspire/logs", "Aspire CLI logs" ),
         Folder( Ids.AspireDashboard, Categories.Caches, ExclusionBase.Home, ".aspire/dashboard", "Aspire dashboard runs" ),
         Folder( Ids.MiseDownloads, Categories.Caches, ExclusionBase.DataHome, "mise/downloads", "mise downloads" ),
-        Folder( Ids.GhcupCache, Categories.Caches, ExclusionBase.Home, ".ghcup/cache", "GHCup downloads" )
+        Folder( Ids.GhcupCache, Categories.Caches, ExclusionBase.Home, ".ghcup/cache", "GHCup downloads" ),
+        Folder( Ids.SteamCaches, Categories.Caches, ExclusionBase.DataHome, "Steam/appcache", "Steam caches" ) with
+        {
+            Also =
+            [
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/depotcache" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/shadercache" )
+            ]
+        }
     ];
 
     public static IReadOnlyList<BuiltInExclusion> Packages { get; } =
@@ -157,7 +165,12 @@ internal static class BuiltInExclusionCatalog
         Folder( Ids.VscodeExtensions, Categories.Packages, ExclusionBase.Home, ".vscode/extensions", "VS Code extensions" ),
         Folder( Ids.VscodeServer, Categories.Packages, ExclusionBase.Home, ".vscode-server", "VS Code remote server" ),
         Folder( Ids.CursorExtensions, Categories.Packages, ExclusionBase.Home, ".cursor/extensions", "Cursor extensions" ),
-        Folder( Ids.JetBrainsData, Categories.Packages, ExclusionBase.DataHome, "JetBrains", "JetBrains IDE plugins and data" )
+        Folder( Ids.JetBrainsData, Categories.Packages, ExclusionBase.DataHome, "JetBrains", "JetBrains IDE plugins and data" ),
+        new( Ids.RiderInstalls, Categories.Packages, ExclusionBase.Home, ".local/opt", "JetBrains Rider installations", true )
+        {
+            Kind = BuiltInExclusionKind.VersionedFolders,
+            Names = ["Rider"]
+        }
     ];
 
     public static IReadOnlyList<BuiltInExclusion> Agents { get; } =
@@ -227,6 +240,18 @@ internal static class BuiltInExclusionCatalog
         Folder( Ids.Flatpak, Categories.Applications, ExclusionBase.DataHome, "flatpak", "Flatpak apps and runtimes" ) with
         {
             Keep = ["overrides"]
+        },
+        Folder( Ids.SteamRuntimes, Categories.Applications, ExclusionBase.DataHome, "Steam/steamrt64", "Steam runtimes and Proton Experimental" ) with
+        {
+            Also =
+            [
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamrt32" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/SteamLinuxRuntime" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/SteamLinuxRuntime_soldier" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/SteamLinuxRuntime_sniper" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/SteamLinuxRuntime_4" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/Proton - Experimental" )
+            ]
         },
         Folder( Ids.Steam, Categories.Applications, ExclusionBase.DataHome, "Steam", "Steam library", on: false )
     ];
