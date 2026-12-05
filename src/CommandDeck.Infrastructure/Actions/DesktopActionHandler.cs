@@ -6,7 +6,8 @@ namespace CommandDeck;
 // Opening paths and URLs, launching desktop entries and typed programs, editing
 // at a line, and running commands and scripts: the actions of indexed,
 // configured and command-mode rows.
-internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWindowFocus? windowFocus = null ) : ILinuxActionHandler
+internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWindowFocus? windowFocus = null, OmarchyMenuState? omarchyState = null )
+    : ILinuxActionHandler
 {
     private const int ShellTimeoutMinutes = 5;
 
@@ -45,7 +46,7 @@ internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWi
                 .ConfigureAwait( false ),
             ActionKinds.RunArgv => await RunArgvAsync( action, cancellationToken )
                 .ConfigureAwait( false ),
-            ActionKinds.RunTrustedShell => await RunTrustedShellAsync( action, cancellationToken )
+            ActionKinds.RunTrustedShell => await RunTrustedShellAsync( result, action, cancellationToken )
                 .ConfigureAwait( false ),
             ActionKinds.RunScript => await ScriptCommandProvider
                 .ExecuteAsync( action, cancellationToken )
@@ -192,22 +193,30 @@ internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWi
     // An Omarchy menu command runs in the user session, as from Omarchy's own menu:
     // in the daemon, NoNewPrivileges would block sudo and pkexec, the root is
     // read-only, files would get UMask=0077, and a daemon restart would kill it.
-    private static async ValueTask<ActionExecutionResult> RunTrustedShellAsync( CommandAction action, CancellationToken cancellationToken )
+    private async ValueTask<ActionExecutionResult> RunTrustedShellAsync( SearchResult result, CommandAction action, CancellationToken cancellationToken )
     {
         var command = LinuxActionArguments.Require( action, ActionArgumentNames.Command );
 
-        var result = await ManagedLaunch
+        if ( omarchyState is not null && !await omarchyState.AllowsSystemActionAsync( action.Arguments, cancellationToken ).ConfigureAwait( false ) )
+        {
+            return ActionExecutionResult.Failure( $"{result.Title} is not available right now." );
+        }
+
+        // A request cancelled during the guard check never starts the command.
+        cancellationToken.ThrowIfCancellationRequested( );
+
+        var run = await ManagedLaunch
             .RunInSessionAsync( new DesktopEntryCommand { Executable = "/bin/sh", Arguments = ["-lc", command] }, TimeSpan.FromMinutes( ShellTimeoutMinutes ),
                 cancellationToken )
             .ConfigureAwait( false );
 
-        var exceeded = result.OutputLimitExceeded || result.StandardErrorLimitExceeded;
-        if ( result is { ExitCode: 0, TimedOut: false } && !exceeded )
+        var exceeded = run.OutputLimitExceeded || run.StandardErrorLimitExceeded;
+        if ( run is { ExitCode: 0, TimedOut: false } && !exceeded )
         {
             return ActionExecutionResult.Success( );
         }
 
-        return ActionExecutionResult.Failure( GetShellFailureMessage( result, exceeded ), $"```\n{result.StandardError}\n```" );
+        return ActionExecutionResult.Failure( GetShellFailureMessage( run, exceeded ), $"```\n{run.StandardError}\n```" );
     }
 
     private static bool IsGioLaunchAvailable( [NotNullWhen( true )] string? desktopFile )

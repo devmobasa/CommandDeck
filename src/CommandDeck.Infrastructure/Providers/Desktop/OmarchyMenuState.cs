@@ -7,8 +7,8 @@ namespace CommandDeck;
 // Live state for Omarchy menu rows. A row's `when` guard that fails marks it
 // unavailable; its `checked` condition that holds marks it checked. Both are
 // bash conditions from Omarchy's own menu files, the same trust as the row's
-// action. Like Omarchy's menu, the conditions a search needs run as one login
-// bash batch, bounded in time, memory and output, and answers are cached by
+// action. The conditions a search needs run as one Bash batch with the daemon's
+// session environment, bounded in time, memory and output. Answers are cached by
 // condition text. A search waits briefly for a condition it has never run and
 // otherwise uses the previous answers while a refresh runs; the query is never
 // passed in. A batch that answers nothing (it timed out or failed) is cached
@@ -57,7 +57,9 @@ public sealed class OmarchyMenuState : IDisposable
     }
 
     // Marks the first rows with the answers known after a brief wait. An
-    // unavailable row keeps its actions and scores half as much.
+    // unavailable row keeps its actions and scores half as much. An
+    // unavailable System row is left out instead, as in Omarchy's menu, so
+    // Suspend does not show while sleep is turned off.
     public async ValueTask<IReadOnlyList<SearchResult>> ApplyAsync( IReadOnlyList<SearchResult> results, CancellationToken cancellationToken )
     {
         if ( !_enabled( ) )
@@ -65,8 +67,12 @@ public sealed class OmarchyMenuState : IDisposable
             return results;
         }
 
+        // Guarded System rows are checked first, then other rows with a
+        // condition, so the row limit is spent where an answer changes a row.
         var rows = results
             .Where( static result => result.Kind == ResultKinds.Omarchy )
+            .OrderByDescending( static result => IsSystemRow( result ) && Condition( result, ResultMetadataKeys.OmarchyWhen ) is not null )
+            .ThenByDescending( static result => HasCondition( result ) )
             .Take( MaximumRows )
             .ToArray( );
 
@@ -92,7 +98,12 @@ public sealed class OmarchyMenuState : IDisposable
             }
         }
 
-        return [.. results.Select( result => rows.Contains( result ) ? Mark( result ) : result )];
+        return
+        [
+            .. results
+                .Select( result => rows.Contains( result ) ? Mark( result ) : result )
+                .Where( static result => !IsUnavailableSystemRow( result ) )
+        ];
     }
 
     private SearchResult Mark( SearchResult result )
@@ -121,6 +132,61 @@ public sealed class OmarchyMenuState : IDisposable
 
         return new SearchResult( result ) { Metadata = metadata, Score = unavailable ? result.Score * UnavailableScoreWeight : result.Score };
     }
+
+    // Runs a System row's guard again right before its action, so a row shown
+    // from Home, a bookmark, or an answer from before the guard changed cannot
+    // run while Omarchy's menu would hide it. A guard that gives no answer, or
+    // is too long to run, refuses the action. With menu state off no
+    // condition runs, as in search.
+    public async ValueTask<bool> AllowsSystemActionAsync( IReadOnlyDictionary<string, string> arguments, CancellationToken cancellationToken )
+    {
+        ArgumentNullException.ThrowIfNull( arguments );
+
+        var when = arguments.GetValueOrDefault( ResultMetadataKeys.OmarchyWhen );
+        if ( !_enabled( ) || arguments.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) != OmarchyMenu.SystemRoute || string.IsNullOrWhiteSpace( when ) )
+        {
+            return true;
+        }
+
+        if ( when.Length > MaximumConditionCharacters )
+        {
+            return false;
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken, _shutdown.Token );
+        bool? holds = null;
+
+        try
+        {
+            var result = await _run( "/usr/bin/env", BatchArguments( [when] ), BatchTimeout, CreateExecutionLimits( ), stop.Token )
+                .ConfigureAwait( false );
+
+            foreach ( var (_, answer) in Parse( result.StandardOutput, 1 ) )
+            {
+                holds = answer;
+            }
+        }
+        catch ( Exception exception ) when ( exception is not (OutOfMemoryException or OperationCanceledException) )
+        {
+            // No answer refuses the action below.
+        }
+
+        if ( holds is { } known )
+        {
+            _answers[when] = new Answer( known, _time.GetUtcNow( ) );
+        }
+
+        return holds == true;
+    }
+
+    private static bool HasCondition( SearchResult result ) =>
+        Condition( result, ResultMetadataKeys.OmarchyWhen ) is not null || Condition( result, ResultMetadataKeys.OmarchyCheckedCondition ) is not null;
+
+    private static bool IsSystemRow( SearchResult result ) =>
+        result.Metadata.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) == OmarchyMenu.SystemRoute;
+
+    private static bool IsUnavailableSystemRow( SearchResult result ) =>
+        result.Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyUnavailable ) == "true" && IsSystemRow( result );
 
     private static string? Condition( SearchResult result, string key )
     {
@@ -172,7 +238,7 @@ public sealed class OmarchyMenuState : IDisposable
 
         try
         {
-            var result = await _run( "/bin/bash", ["-lc", Script( conditions )], BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
+            var result = await _run( "/usr/bin/env", BatchArguments( conditions ), BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
                 .ConfigureAwait( false );
 
             var now = _time.GetUtcNow( );
@@ -200,6 +266,10 @@ public sealed class OmarchyMenuState : IDisposable
             }
         }
     }
+
+    // Menu checks run during search. Skip login files and the startup file that
+    // non-interactive Bash can read from BASH_ENV.
+    private static string[] BatchArguments( IReadOnlyList<string> conditions ) => ["-u", "BASH_ENV", "/bin/bash", "-c", Script( conditions )];
 
     // Each condition runs in its own subshell, so an `exit` ends only that one,
     // and reports `<index>:<0|1>`; its own output is discarded.

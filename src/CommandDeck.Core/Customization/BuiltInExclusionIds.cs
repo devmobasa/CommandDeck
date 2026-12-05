@@ -24,6 +24,7 @@ public static class BuiltInExclusionIds
     public const string AspireDashboard = "aspire-dashboard";
     public const string MiseDownloads = "mise-downloads";
     public const string GhcupCache = "ghcup-cache";
+    public const string SteamCaches = "steam-caches";
 
     public const string CargoRegistry = "cargo-registry";
     public const string CargoGit = "cargo-git";
@@ -62,6 +63,7 @@ public static class BuiltInExclusionIds
     public const string VscodeServer = "vscode-server";
     public const string CursorExtensions = "cursor-extensions";
     public const string JetBrainsData = "jetbrains-data";
+    public const string RiderInstalls = "rider-installs";
 
     public const string CodexData = "codex-data";
     public const string ClaudeData = "claude-data";
@@ -80,5 +82,6 @@ public static class BuiltInExclusionIds
     public const string SignalData = "signal-data";
     public const string DiscordData = "discord-data";
     public const string Flatpak = "flatpak";
+    public const string SteamRuntimes = "steam-runtimes";
     public const string Steam = "steam";
 }

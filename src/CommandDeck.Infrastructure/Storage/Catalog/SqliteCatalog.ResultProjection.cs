@@ -240,7 +240,18 @@ public sealed partial class SqliteCatalog
                 }
                 else
                 {
-                    actions.Add( CreateResultAction( RunActionId, "Run", ActionKinds.RunTrustedShell, values ) );
+                    // A System row that can end the session asks first.
+                    var asksFirst = values.GetValueOrDefault( ActionArgumentNames.Confirm ) == "true";
+
+                    actions.Add( new CommandAction
+                    {
+                        Id = RunActionId,
+                        Title = "Run",
+                        Kind = ActionKinds.RunTrustedShell,
+                        Arguments = values,
+                        IsDestructive = asksFirst,
+                        RequiresConfirmation = asksFirst
+                    } );
                 }
 
                 break;

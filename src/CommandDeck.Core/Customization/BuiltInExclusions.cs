@@ -42,7 +42,10 @@ public enum BuiltInExclusionKind
     TransientFiles,
 
     // Folders marked as caches by a CACHEDIR.TAG file with its signature.
-    CacheDirectoryTags
+    CacheDirectoryTags,
+
+    // Folders named for a product and dotted numeric version, directly inside a scope.
+    VersionedFolders
 }
 
 // Another place an exclusion's folder can be: under a base, such as the same
@@ -68,10 +71,10 @@ public sealed record BuiltInExclusion( string Id, string Category, ExclusionBase
     // relative to the folder, and * stands for any one name.
     public IReadOnlyList<string> Keep { get; init; } = [];
 
-    // NamedFolder: the trailing path segments. AppCaches: the folder names.
+    // NamedFolder: trailing path segments. AppCaches: folder names. VersionedFolders: product names.
     public IReadOnlyList<string> Names { get; init; } = [];
 
-    // Other places the same folder can be. Folder and AppCaches only.
+    // Other places the same folder or scope can be.
     public IReadOnlyList<ExclusionLocation> Also { get; init; } = [];
 
     // AppCaches: only folders directly inside each app folder.
@@ -146,15 +149,21 @@ public static class BuiltInExclusions
             BuiltInExclusionKind.NamedFolder => AnyFolder + "/" + string.Join( "/", exclusion.Names ),
             BuiltInExclusionKind.TransientFiles => TransientFilePatterns,
             BuiltInExclusionKind.CacheDirectoryTags => CacheDirectoryTagPattern,
-            BuiltInExclusionKind.AppCaches => Resolve( exclusion, home ) is { } scope ? DescribeScope( exclusion, scope ) : null,
+            BuiltInExclusionKind.AppCaches or BuiltInExclusionKind.VersionedFolders =>
+                Resolve( exclusion, home ) is { } scope ? DescribeScope( exclusion, scope ) : null,
             _ => Resolve( exclusion, home )
         };
     }
 
-    // The app cache folders one scope folder covers, such as ~/.config/<app>/**/Cache.
+    // The pattern one scope folder covers, such as ~/.config/<app>/**/Cache.
     public static string DescribeScope( BuiltInExclusion exclusion, string scope )
     {
         ArgumentNullException.ThrowIfNull( exclusion );
+
+        if ( exclusion.Kind == BuiltInExclusionKind.VersionedFolders )
+        {
+            return scope + "/" + string.Join( ", ", exclusion.Names.Select( static name => name + "-<version>" ) );
+        }
 
         var depth = exclusion.TopLevel ? "/" : "/" + AnyFolder + "/";
         var names = exclusion.Names.Count == 1 ? exclusion.Names[0] : $"<{exclusion.Names.Count} cache folders>";
@@ -190,7 +199,7 @@ public static class BuiltInExclusions
     }
 
     private static bool HasFolder( BuiltInExclusion exclusion ) =>
-        exclusion.Kind is BuiltInExclusionKind.Folder or BuiltInExclusionKind.AppCaches;
+        exclusion.Kind is BuiltInExclusionKind.Folder or BuiltInExclusionKind.AppCaches or BuiltInExclusionKind.VersionedFolders;
 
     // A base folder, or each absolute entry of the variable that names one.
     private static IEnumerable<string> ResolveLocationBases( ExclusionLocation location, string home )

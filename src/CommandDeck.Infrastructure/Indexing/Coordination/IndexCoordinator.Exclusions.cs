@@ -287,11 +287,11 @@ public sealed partial class IndexCoordinator
     private static ManagedIndexExclusion CreateManagedBuiltIn( BuiltInExclusion exclusion, string location, string home, IndexRootPreferences preferences )
     {
         var folders = BuiltInExclusions.ResolveAll( exclusion, home );
-        var present = folders.Where( Directory.Exists ).ToArray( );
+        var present = folders.Where( folder => BuiltInLocationExists( exclusion, folder, home ) ).ToArray( );
         var isFolder = exclusion.Kind == BuiltInExclusionKind.Folder;
         var shown = isFolder && present.Length > 0 ? present[0] : location;
 
-        // An app cache row shows its first scope as a pattern; other scopes are listed.
+        // A scoped rule shows its first scope as a pattern; other scopes are listed.
         var shownFolder = isFolder ? shown : BuiltInExclusions.Resolve( exclusion, home );
         var also = present.Where( folder => folder != shownFolder );
 
@@ -306,6 +306,35 @@ public sealed partial class IndexCoordinator
             EnabledByDefault = exclusion.EnabledByDefault,
             Exists = folders.Count == 0 || present.Length > 0
         };
+    }
+
+    private static bool BuiltInLocationExists( BuiltInExclusion exclusion, string folder, string home )
+    {
+        if ( !Directory.Exists( folder ) )
+        {
+            return false;
+        }
+
+        if ( exclusion.Kind != BuiltInExclusionKind.VersionedFolders )
+        {
+            return true;
+        }
+
+        if ( !ExcludedFolderRules.TryResolveScope( folder, home, out _ ) )
+        {
+            return false;
+        }
+
+        try
+        {
+            return Directory
+                .EnumerateDirectories( folder )
+                .Any( child => ExcludedScopeRule.MatchesVersionedFolderName( Path.GetFileName( child ), exclusion.Names ) );
+        }
+        catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
+        {
+            return false;
+        }
     }
 
     private static string DescribeDetails( BuiltInExclusion exclusion, IEnumerable<string> also )

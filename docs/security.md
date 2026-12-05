@@ -66,11 +66,13 @@ Omarchy menu rows can carry `when` and `checked` bash conditions from Omarchy's
 own menu files and your menu extension file, the same trust as the row's action.
 With Omarchy menu state on (Settings > Search; until chosen there it follows
 `search.omarchyMenuState`, which is on by default), the conditions of the first
-Omarchy rows a search returns run as one login bash batch: each in its own
-subshell with stdin from `/dev/null` and output discarded, the batch limited to
-five seconds, 256 MiB and bounded output, and cancelled on shutdown. The query is
-never part of the batch. Answers are cached for twenty seconds; they only dim a
-row or mark it checked.
+Omarchy rows a search returns run in one Bash batch using the daemon's session
+environment. The shell skips startup files and clears `BASH_ENV`. Each
+condition runs in its own subshell with stdin from `/dev/null` and its output
+discarded. The batch has a five-second timeout, a 256 MiB address-space cap, and
+bounded output, and shutdown cancels it. The query never enters the batch.
+Answers are cached for twenty seconds. They dim a row, mark it checked, or
+leave out a System row whose guard fails.
 
 An Omarchy row's action runs as a login shell in the user session, not in the
 daemon's sandbox: `systemd-run --user --wait` starts it as a transient service,
@@ -81,6 +83,15 @@ to five minutes for its exit status and error output, which are the action's
 result, and the service manager stops a command still running a few seconds
 after that. Apps that Omarchy's launchers start through `uwsm-app`
 run in their own units and keep running.
+
+Omarchy System rows are the rows listed in the System menu, by their ID or by
+a `parent` field in your menu extension. Those other than About, Screensaver,
+Lock, Suspend, and Hibernate can end the session, so they are marked
+destructive and the daemon runs them only after a confirmation. Search leaves
+out a System row whose `when` guard fails; Home lists bookmarked and recent
+rows without checking guards. With Omarchy menu state on, a System row's guard
+runs again right before its action, and the action is refused while the guard
+fails, gives no answer, or is too long to run. With it off, no guard runs.
 
 Process signals (`kill:`) are limited to processes whose real, effective, and
 saved user IDs are the user's own, and never reach CommandDeck itself. Each

@@ -13,6 +13,8 @@ public static partial class Program
                                             "style.alpha": {"label":"Alpha","action":"synthetic-alpha"},
                                             "style.theme.dark": {"label":"Dark","action":"synthetic-dark"},
                                             "style.font": {"label":"Font","provider":"fonts"},
+                                            "style.font.reset": {"label":"Reset font","action":"synthetic-reset-font"},
+                                            "style.fontlink": {"label":"Font link","provider":"fonts","target":"style.theme"},
                                             "style.empty": {"label":"Empty"},
                                             "style.mid": {"label":"Mid","action":"synthetic-mid","aliases":["middle"]},
                                             "style.theme.light": {"label":"Light","action":"synthetic-light"},
@@ -50,7 +52,7 @@ public static partial class Program
     }
 
     // Menu nodes with entries become submenu rows that open in the launcher;
-    // empty, provider-filled, Apps and System menus do not, and the rows that
+    // empty, provider-filled and Apps menus do not, and the rows that
     // open Omarchy's native menu stay.
     private static async Task OmarchyMenuIndexesSubmenuRowsAsync( )
     {
@@ -71,14 +73,16 @@ public static partial class Program
 
         foreach ( var missing in new[]
                  {
-                     "omarchy:style.font", "omarchy:style.empty", "omarchy:apps", "omarchy:apps.editor", "omarchy:system", "omarchy:system.power",
-                     "omarchy:system.power.off"
+                     "omarchy:style.font", "omarchy:style.fontlink", "omarchy:style.empty", "omarchy:apps", "omarchy:apps.editor"
                  } )
         {
             True( !rows.ContainsKey( missing ) );
         }
 
         True( rows.ContainsKey( "omarchy-route:root" ) && rows.ContainsKey( "omarchy-route:system" ) );
+        Equal( "Style › Font", rows["omarchy:style.font.reset"].Subtitle );
+        Equal( "System", rows["omarchy:system.power"].Subtitle );
+        True( rows["omarchy:system.power.off"].PayloadJson!.Contains( "\"confirm\":\"true\"", StringComparison.Ordinal ) );
         Equal( "Zeta custom", rows["omarchy:style.zeta"].Title );
         var root = SpecTemporaryFiles.CreateDirectory( "commanddeck-omarchy-rows-" ).FullName;
 
@@ -169,7 +173,10 @@ public static partial class Program
             Equal( 0, (await BrowseAsync( "style", "app: alp" )).Count );
             Equal( "omarchy:style.theme.dark|omarchy:style.theme.light|omarchy:style.moved", Ids( await BrowseAsync( "style.theme" ) ) );
 
-            foreach ( var scope in new[] { "nope", "style.alpha", "setup.looks", "system", "system.power", "apps", "root", "style.empty" } )
+            Equal( "omarchy:system.power", Ids( await BrowseAsync( "system" ) ) );
+            Equal( "omarchy:system.power.off", Ids( await BrowseAsync( "system.power" ) ) );
+
+            foreach ( var scope in new[] { "nope", "style.alpha", "setup.looks", "style.font", "apps", "root", "style.empty" } )
             {
                 Equal( 0, (await BrowseAsync( scope )).Count );
             }

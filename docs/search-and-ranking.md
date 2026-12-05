@@ -494,24 +494,27 @@ Assistant tools are never offered it. Query history has its own reset operation.
 
 Omarchy menu rows show the state Omarchy's own menu shows. A row whose `when`
 guard fails is dimmed and scores half as much; a row whose `checked` condition
-holds shows ✓. Up to twelve Omarchy rows per search are checked in one bounded
-batch, cached by condition for twenty seconds. A search waits up to 120 ms for
+holds shows ✓. A System row whose guard fails is left out, as in Omarchy's
+menu, so Suspend does not show while sleep is turned off. Up to twelve Omarchy
+rows per search, System rows first, are checked in one bounded batch, cached by condition for twenty seconds. A search waits up to 120 ms for
 conditions it has never run and otherwise uses the last answers while a
 refresh runs, so a row can briefly show the previous state. A batch that times
 out or fails is cached the same way: its conditions keep their last answers (or
 leave rows unmarked) and run again only once stale. Actions are unchanged
 either way. Turn off Omarchy menu state in Settings > Search to run no
 conditions; `search.omarchyMenuState=false` does the same until a choice is made
-there.
+there. With it off, no guard runs: System rows always show and run without a
+check.
 
 ## Omarchy submenus
 
 An Omarchy menu entry without an action is indexed as a submenu row when it
 lists at least one row, directly or through a `target` link. It shows a
 **Menu** label and a chevron with its entry count. Its subtitle is its path,
-and typing `theme` can find a Theme submenu. The Apps and System menus keep
-their own rows, and menus that Omarchy fills at runtime through a `provider`
-are not listed. **Open Submenu** (Enter) is a launcher action; the daemon
+and typing `theme` can find a Theme submenu. The Apps menu is left to
+application rows. Menus that Omarchy fills at runtime through a `provider` are
+not listed, but their own entries are, such as Restore This Snapshot under
+System › Snapshots. **Open Submenu** (Enter) is a launcher action; the daemon
 refuses to run it.
 
 An open submenu sends its ID as the search's `omarchyMenuId` scope. The
@@ -530,6 +533,20 @@ Theme`, and **Back · Esc**. Escape clears the typed text first and then goes
 back one level, which restores the previous query and selection. A nested
 submenu adds a level. Shift+Escape returns to Home, and a closed submenu
 search is not kept for reopening.
+
+## Omarchy System rows
+
+The rows of Omarchy's System menu are searchable like other menu rows, so
+`susp` finds Suspend, and the System submenu opens in the launcher. About,
+Screensaver, Lock, Suspend, and Hibernate run at once. Logout, Reboot, Reboot
+to BIOS, Shutdown, Restore This Snapshot, and any other System entry, including
+one your menu extension adds or moves into System with `parent`, are marked
+destructive and ask for confirmation first. Home lists bookmarked and recent
+System rows without checking their guards, but before a System row runs, its
+`when` guard runs again: the row is refused while the guard fails, gives no
+answer, or is too long to run. With Omarchy menu state off, no guard runs. The rows run Omarchy's own commands, so Reboot closes apps the way
+Omarchy's menu does. The **System Menu** row, which opens Omarchy's own menu,
+keeps its own source, off by default.
 
 ## Home and keyboard behavior
 

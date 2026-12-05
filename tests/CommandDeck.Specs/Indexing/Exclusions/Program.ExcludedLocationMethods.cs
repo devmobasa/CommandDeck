@@ -13,8 +13,12 @@ public static partial class Program
     {
         Run( "every built-in exclusion can be switched against its default", EveryBuiltInCanBeSwitched );
         Run( "a named folder rule matches whole folders below the indexed folder", NamedFolderRuleMatchesWholeFolders );
+        Run( "a versioned folder rule matches only install folders directly inside its scope", VersionedFolderRuleMatchesOnlyInstallFolders );
         Run( "tool variables add folders and never the home folder", ToolVariablesAddFolders );
         await RunAsync( "built-ins cover Flatpak and Snap installs and keep your browser files", BuiltInsCoverOtherInstallsAsync );
+        await RunAsync( "Steam exclusions skip runtimes and caches while keeping saves searchable", SteamRuntimeAndCacheExclusionsAsync );
+        await RunAsync( "Rider exclusion skips versioned installs and keeps projects and settings searchable", RiderInstallExclusionAsync );
+        await RunAsync( "Settings and indexing ignore a Rider scope that resolves to home", RiderScopeAtHomeIsIgnoredAsync );
         await RunAsync( "journals and LevelDB files are skipped only beside the real database", TransientFilesNeedTheirDatabaseAsync );
         await RunAsync( "folders tagged as caches are skipped, also when tagged later", TaggedCacheFoldersAreSkippedAsync );
         await RunAsync( "an app cache scope that resolves above home is ignored", AppCacheScopeAboveHomeIsIgnoredAsync );
@@ -50,6 +54,26 @@ public static partial class Program
         True( !rule.Matches( "/r/p/.claude/worktrees", "/r/p/.claude/worktrees", "/r/p/.claude/worktrees", directory: true ) );
         True( !rule.Matches( "/r/p/.claude/worktrees/f/a", "/r/p/.claude/worktrees/f", "/r/p/.claude/worktrees/f", directory: true ) );
         True( rule.Matches( "/.claude/worktrees/f", "/", "/", directory: true ) );
+    }
+
+    private static void VersionedFolderRuleMatchesOnlyInstallFolders( )
+    {
+        ExcludedScopeRule rule = new( "rider-installs", "/h/.local/opt/Rider-<version>", "/h/.local/opt", "/h/.local/opt",
+            new HashSet<string>( StringComparer.Ordinal ) { "Rider" }, BuiltInExclusionKind.VersionedFolders );
+
+        True( rule.Matches( "/h/.local/opt/Rider-2026.3", "/h", "/h", directory: true ) );
+        True( rule.Matches( "/h/.local/opt/Rider-2026.3.0.1/lib/rider.so", "/h", "/h", directory: false ) );
+        // a file with an install's name is not an install folder.
+        True( !rule.Matches( "/h/.local/opt/Rider-2026.3", "/h", "/h", directory: false ) );
+
+        foreach ( var name in new[] { "Rider-2026", "Rider-2026.", "Rider-2026..3", "Rider-.3", "Rider-2026.3b", "rider-2026.3", "RiderX-2026.3" } )
+        {
+            True( !rule.Matches( "/h/.local/opt/" + name, "/h", "/h", directory: true ) );
+        }
+
+        True( !rule.Matches( "/h/.local/opt/other/Rider-2026.3", "/h", "/h", directory: true ) );
+        // an indexed install folder is indexed.
+        True( !rule.Matches( "/h/.local/opt/Rider-2026.3/lib", "/h/.local/opt/Rider-2026.3", "/h/.local/opt/Rider-2026.3", directory: true ) );
     }
 
     private static void ToolVariablesAddFolders( )
@@ -135,6 +159,138 @@ public static partial class Program
             // the Flatpak install is the one on this computer.
             Equal( Path.Combine( home, ".var/app/com.slack.Slack" ), slack.Path );
             True( slack.Exists );
+        }
+        finally
+        {
+            RestoreVariables( saved );
+            Directory.Delete( root, true );
+        }
+    }
+
+    private static async Task SteamRuntimeAndCacheExclusionsAsync( )
+    {
+        var root = CreateCliSpecRoot( );
+        var saved = SaveVariables( );
+
+        try
+        {
+            var home = Directory.CreateDirectory( Path.Combine( root, "home" ) ).FullName;
+            ClearLocationVariables( home );
+            var data = Path.Combine( home, "data" );
+            Environment.SetEnvironmentVariable( "XDG_DATA_HOME", data );
+
+            string[] excluded =
+            [
+                "steamrt32", "steamrt64", "steamapps/common/SteamLinuxRuntime", "steamapps/common/SteamLinuxRuntime_soldier",
+                "steamapps/common/SteamLinuxRuntime_sniper", "steamapps/common/SteamLinuxRuntime_4", "steamapps/common/Proton - Experimental",
+                "appcache", "depotcache", "steamapps/shadercache"
+            ];
+
+            foreach ( var folder in excluded )
+            {
+                await WriteMarkerAsync( data, $"Steam/{folder}/steamhiddenmarker.bin" );
+            }
+
+            await WriteMarkerAsync( data, "Steam/steamapps/compatdata/123/pfx/Saves/steamsavemarker.txt" );
+            await WriteMarkerAsync( data, "Steam/userdata/123/760/remote/screenshots/steamscreenshotmarker.png" );
+            await WriteMarkerAsync( data, "Steam/steamapps/common/Game/mods/steammodmarker.txt" );
+            await WriteMarkerAsync( home, "workspace/steamrt64/outsidesteammarker.txt" );
+
+            var options = DeveloperIndexOptions( Path.Combine( root, "catalog.db" ), home, incremental: false );
+            await using SqliteCatalog catalog = new( options.Storage );
+            await using IndexCoordinator indexer = new( catalog, catalog, options, rootPreferences: catalog.LauncherPreferences );
+            await catalog.InitializeAsync( default );
+            await indexer.ReindexAsync( null, default );
+
+            Equal( 0, (await SearchAsync( catalog, "steamhiddenmarker" )).Count );
+            foreach ( var marker in new[] { "steamsavemarker", "steamscreenshotmarker", "steammodmarker", "outsidesteammarker" } )
+            {
+                Equal( 1, (await SearchAsync( catalog, marker )).Count );
+            }
+        }
+        finally
+        {
+            RestoreVariables( saved );
+            Directory.Delete( root, true );
+        }
+    }
+
+    private static async Task RiderInstallExclusionAsync( )
+    {
+        var root = CreateCliSpecRoot( );
+        var saved = SaveVariables( );
+
+        try
+        {
+            var home = Directory.CreateDirectory( Path.Combine( root, "home" ) ).FullName;
+            ClearLocationVariables( home );
+            await WriteMarkerAsync( home, ".local/opt/Rider-tools/ridertoolsmarker.txt" );
+            await WriteMarkerAsync( home, ".local/opt/Rider-2026-notes/ridernotesmarker.txt" );
+            await WriteMarkerAsync( home, ".local/opt/Rider-2026.3-backup/riderbackupmarker.txt" );
+            await WriteMarkerAsync( home, ".local/opt/other/Rider-2027.1/ridernestedmarker.txt" );
+            await WriteMarkerAsync( home, ".local/opt/Rider-2026.3.tar.gz" );
+            await WriteMarkerAsync( home, "code/Rider-2027.1/riderprojectmarker.txt" );
+            await WriteMarkerAsync( home, ".config/JetBrains/Rider2026.3/ridersettingsmarker.xml" );
+
+            var options = DeveloperIndexOptions( Path.Combine( root, "catalog.db" ), home, incremental: false );
+            await using SqliteCatalog catalog = new( options.Storage );
+            await using IndexCoordinator indexer = new( catalog, catalog, options, rootPreferences: catalog.LauncherPreferences );
+            await catalog.InitializeAsync( default );
+
+            var before = await indexer.ManageRootsAsync( ProtocolOperations.IndexRoots, null, null, null, default );
+            True( !before.Exclusions.Single( value => value.Id == BuiltInExclusionIds.RiderInstalls ).Exists );
+
+            await WriteMarkerAsync( home, ".local/opt/Rider-2026.3.0.1/lib/riderinstallmarker.bin" );
+            await WriteMarkerAsync( home, ".local/opt/Rider-2027.1/bin/riderinstallmarker.bin" );
+            await indexer.ReindexAsync( null, default );
+
+            Equal( 0, (await SearchAsync( catalog, "riderinstallmarker" )).Count );
+            foreach ( var marker in new[] { "ridertoolsmarker", "ridernotesmarker", "riderbackupmarker", "ridernestedmarker", "riderprojectmarker",
+                         "ridersettingsmarker" } )
+            {
+                Equal( 1, (await SearchAsync( catalog, marker )).Count );
+            }
+
+            var disabled = await indexer.ManageExclusionsAsync( ProtocolOperations.IndexExclusionDisable, null, BuiltInExclusionIds.RiderInstalls, default );
+            var rider = disabled.Exclusions.Single( value => value.Id == BuiltInExclusionIds.RiderInstalls );
+            Equal( Path.Combine( home, ".local/opt/Rider-<version>" ), rider.Path );
+            True( rider.Exists );
+            True( rider.EnabledByDefault && !rider.Enabled );
+            await indexer.BackgroundReindex.WaitAsync( TimeSpan.FromSeconds( 10 ) );
+            Equal( 2, (await SearchAsync( catalog, "riderinstallmarker" )).Count );
+
+            await indexer.ManageExclusionsAsync( ProtocolOperations.IndexExclusionEnable, null, BuiltInExclusionIds.RiderInstalls, default );
+            Equal( 0, (await SearchAsync( catalog, "riderinstallmarker" )).Count );
+        }
+        finally
+        {
+            RestoreVariables( saved );
+            Directory.Delete( root, true );
+        }
+    }
+
+    private static async Task RiderScopeAtHomeIsIgnoredAsync( )
+    {
+        var root = CreateCliSpecRoot( );
+        var saved = SaveVariables( );
+
+        try
+        {
+            var home = Directory.CreateDirectory( Path.Combine( root, "home" ) ).FullName;
+            ClearLocationVariables( home );
+            await WriteMarkerAsync( home, "Rider-2026.3/riderlinkmarker.txt" );
+            Directory.CreateDirectory( Path.Combine( home, ".local" ) );
+            Directory.CreateSymbolicLink( Path.Combine( home, ".local", "opt" ), home );
+
+            var options = DeveloperIndexOptions( Path.Combine( root, "catalog.db" ), home, incremental: false );
+            await using SqliteCatalog catalog = new( options.Storage );
+            await using IndexCoordinator indexer = new( catalog, catalog, options, rootPreferences: catalog.LauncherPreferences );
+            await catalog.InitializeAsync( default );
+            await indexer.ReindexAsync( null, default );
+
+            Equal( 1, (await SearchAsync( catalog, "riderlinkmarker" )).Count );
+            var listed = await indexer.ManageRootsAsync( ProtocolOperations.IndexRoots, null, null, null, default );
+            True( !listed.Exclusions.Single( value => value.Id == BuiltInExclusionIds.RiderInstalls ).Exists );
         }
         finally
         {

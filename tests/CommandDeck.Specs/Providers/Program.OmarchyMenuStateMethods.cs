@@ -27,7 +27,7 @@ public static partial class Program
     }
 
     // Omarchy rows indexed with `when` and `checked` come back from a catalog
-    // search marked from one bounded login-bash batch: a failed guard dims the
+    // search marked from one bounded Bash batch: a failed guard dims the
     // row and halves its score, a holding check marks it, and an `exit` or a
     // stdin read in one condition cannot spoil the others. Answers are cached,
     // and stale ones are served at once while a refresh runs.
@@ -77,9 +77,8 @@ public static partial class Program
             var rows = await SearchModeAsync( );
             Equal( 1, runner.Calls.Count );
 
-            Equal( "-lc", runner
-                .Calls[0]
-                .Arguments[0] );
+            Equal( "/usr/bin/env", runner.Calls[0].File );
+            True( runner.Calls[0].Arguments.SkipLast( 1 ).SequenceEqual( ["-u", "BASH_ENV", "/bin/bash", "-c"] ) );
 
             True( runner.Calls[0].Limits is { ClearEnvironment: false, MaximumMemoryBytes: > 0 } );
 
@@ -125,6 +124,232 @@ public static partial class Program
         }
         finally
         {
+            Directory.Delete( root, recursive: true );
+        }
+    }
+
+    private static async Task OmarchyMenuStateSkipsStartupFilesAsync( )
+    {
+        if ( !OperatingSystem.IsLinux( ) || !File.Exists( "/bin/bash" ) || !File.Exists( "/usr/bin/env" ) )
+        {
+            throw new SpecSkippedException( "This fixture requires Linux bash and env." );
+        }
+
+        var root = SpecTemporaryFiles.CreateDirectory( "commanddeck-omarchy-startup-" ).FullName;
+
+        try
+        {
+            var startup = Path.Combine( root, "bash-env" );
+            await File.WriteAllTextAsync( Path.Combine( root, ".bash_profile" ), "touch login-ran\n" );
+            await File.WriteAllTextAsync( startup, "touch bash-env-ran\n" );
+
+            ValueTask<ProcessResult> RunAsync( string file, IReadOnlyList<string> arguments, TimeSpan timeout, ProcessExecutionLimits limits,
+                CancellationToken cancellationToken )
+            {
+                ProcessExecutionLimits fixtureLimits = new( )
+                {
+                    MaximumMemoryBytes = limits.MaximumMemoryBytes,
+                    MaximumStandardOutputBytes = limits.MaximumStandardOutputBytes,
+                    MaximumStandardErrorBytes = limits.MaximumStandardErrorBytes,
+                    EnvironmentVariables = new Dictionary<string, string>( StringComparer.Ordinal )
+                    {
+                        [EnvironmentVariableNames.Home] = root,
+                        [EnvironmentVariableNames.ExecutablePath] = "/usr/bin:/bin",
+                        ["BASH_ENV"] = startup,
+                        ["COMMANDDECK_MENU_TEST"] = "available"
+                    }
+                };
+
+                return ProcessRunner.RunBoundedAsync( file, arguments, root, timeout, fixtureLimits, cancellationToken );
+            }
+
+            using OmarchyMenuState state = new( RunAsync, wait: TimeSpan.FromSeconds( 10 ) );
+            SearchResult row = new( )
+            {
+                Id = "omarchy:test",
+                Title = "Test menu row",
+                Kind = ResultKinds.Omarchy,
+                SourceId = SourceIds.OmarchyControl,
+                Metadata = new( StringComparer.Ordinal ) { [ResultMetadataKeys.OmarchyCheckedCondition] = "[[ $COMMANDDECK_MENU_TEST == available ]]" }
+            };
+
+            var rows = await state.ApplyAsync( [row], default );
+            Equal( "true", rows[0].Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyChecked ) );
+            True( !File.Exists( Path.Combine( root, "login-ran" ) ) );
+            True( !File.Exists( Path.Combine( root, "bash-env-ran" ) ) );
+        }
+        finally
+        {
+            Directory.Delete( root, recursive: true );
+        }
+    }
+
+    // System rows are searchable like other menu rows. Rows that can end the
+    // session ask first and are marked destructive; Lock and Suspend run at
+    // once. A System row whose guard fails is left out, as in Omarchy's menu,
+    // while other unavailable rows stay dimmed, and its guard runs again
+    // before it runs. Apps rows stay out.
+    private static async Task OmarchySystemRowsAskFirstAndHideWhenUnavailableAsync( )
+    {
+        if ( !OperatingSystem.IsLinux( ) || !File.Exists( "/bin/bash" ) )
+        {
+            throw new SpecSkippedException( "This fixture requires Linux bash." );
+        }
+
+        // System's own rows stay System rows after an extension moves System.
+        const string moved = """
+                             {
+                               "maintenance": {"label":"Maintenance"},
+                               "system": {"label":"System","parent":"maintenance"},
+                               "system.reboot": {"label":"Reboot","action":"reboot"},
+                               "system.suspend": {"label":"Suspend","action":"suspend","when":"true"}
+                             }
+                             """;
+
+        var movedItems = OmarchyMenuScanner.ParseDocuments( [new OmarchyMenuDocument( "moved.jsonc", moved )] );
+        True( movedItems
+            .Single( static item => item.StableId == "omarchy:system.reboot" )
+            .PayloadJson!.Contains( "\"confirm\":\"true\"", StringComparison.Ordinal ) );
+
+        True( movedItems
+            .Single( static item => item.StableId == "omarchy:system.suspend" )
+            .PayloadJson!.Contains( "\"menuRoot\":\"system\"", StringComparison.Ordinal ) );
+
+        var root = SpecTemporaryFiles.CreateDirectory( "commanddeck-omarchy-system-" ).FullName;
+        var gate = Path.Combine( root, "allowed" );
+        var padding = new string( 'x', 2100 );
+        await File.WriteAllTextAsync( gate, "" );
+
+        var zaps = string.Join( ",\n", Enumerable
+            .Range( 0, OmarchyMenuState.MaximumRows )
+            .Select( static index => $"\"system.zaps.zap{index:D2}\": {{\"label\":\"Zap\",\"action\":\"zap\"}}" ) );
+
+        var menu = $$"""
+                     {
+                       "apps": {"label":"Apps","provider":"apps"},
+                       "apps.sleeper": {"label":"Sleeper app","action":"sleeper-app"},
+                       "style": {"label":"Style"},
+                       "style.sleepy": {"label":"Sleepy style","action":"sleepy","when":"false"},
+                       "system": {"label":"System","aliases":["power-menu"]},
+                       "system.lock": {"label":"Lock","action":"lock"},
+                       "system.suspend": {"label":"Suspend","action":"suspend","when":"true"},
+                       "system.hibernate": {"label":"Hibernate","action":"hibernate","when":"false"},
+                       "system.reboot": {"label":"Reboot","action":"reboot"},
+                       "system.shutdown": {"label":"Shutdown","action":"shutdown"},
+                       "system.extra": {"label":"Extra","action":"extra"},
+                       "system.gated": {"label":"Gated","action":"gated","when":"[ -e '{{gate}}' ]"},
+                       "system.overlong": {"label":"Overlong","action":"overlong","when":"true # {{padding}}"},
+                       "custom": {"label":"Custom"},
+                       "custom.poweroff": {"label":"Power off","parent":"system","action":"poweroff"},
+                       "system.zaps": {"label":"Zaps"},
+                       "system.zapper": {"label":"Zapper","action":"zapper","when":"false"},
+                       {{zaps}}
+                     }
+                     """;
+
+        var items = OmarchyMenuScanner.ParseDocuments( [new OmarchyMenuDocument( "menu.jsonc", menu )] );
+        var originalPath = Environment.GetEnvironmentVariable( "PATH" );
+
+        try
+        {
+            await using SqliteCatalog catalog = new( new StorageOptions { DatabasePath = Path.Combine( root, "catalog.db" ) } );
+
+            await catalog.InitializeAsync( default );
+            await catalog.ReplaceAllAsync( AsAsync( items ), null, default );
+            RecordingBashRunner runner = new( );
+            using OmarchyMenuState state = new( runner.RunAsync, TimeProvider.System, TimeSpan.FromSeconds( 10 ) );
+            CatalogSearchProvider provider = new( catalog, null, state );
+
+            async Task<Dictionary<string, SearchResult>> FindAsync( string query ) =>
+                (await provider.SearchAsync( QueryParser.Parse( query ), new SearchRequest { Query = query }, default )).ToDictionary(
+                    static value => value.Id, StringComparer.Ordinal );
+
+            var plain = await new CatalogSearchProvider( catalog ).SearchAsync( QueryParser.Parse( "hibernate" ), new SearchRequest { Query = "hibernate" },
+                default );
+
+            True( plain.Any( static value => value.Id == "omarchy:system.hibernate" ) );
+
+            var system = await FindAsync( "system" );
+            True( !system.ContainsKey( "omarchy:system.hibernate" ) );
+            Equal( "browse-omarchy-menu", system["omarchy:system"]
+                .Actions.Single( ).Kind );
+
+            foreach ( var id in new[] { "omarchy:system.lock", "omarchy:system.suspend" } )
+            {
+                True( system[id]
+                    .Actions.Single( ) is { Kind: "run-trusted-shell", RequiresConfirmation: false, IsDestructive: false } );
+            }
+
+            True( !system["omarchy:system.suspend"]
+                .Metadata.ContainsKey( "omarchyUnavailable" ) );
+
+            foreach ( var id in new[] { "omarchy:system.reboot", "omarchy:system.shutdown", "omarchy:system.extra" } )
+            {
+                True( system[id]
+                    .Actions.Single( ) is { Kind: "run-trusted-shell", RequiresConfirmation: true, IsDestructive: true } );
+            }
+
+            Equal( "true", (await FindAsync( "sleepy" ))["omarchy:style.sleepy"]
+                .Metadata.GetValueOrDefault( "omarchyUnavailable" ) );
+
+            True( !(await FindAsync( "sleeper" )).ContainsKey( "omarchy:apps.sleeper" ) );
+
+            // An extension entry listed in System by its parent asks first.
+            True( (await FindAsync( "power off" ))["omarchy:custom.poweroff"]
+                .Actions.Single( ) is { RequiresConfirmation: true, IsDestructive: true } );
+
+            // Guarded System rows are checked before the row limit cuts the
+            // list, even behind as many unguarded System rows.
+            var zap = await FindAsync( "zap" );
+            True( zap.Count >= OmarchyMenuState.MaximumRows && !zap.ContainsKey( "omarchy:system.zapper" ) );
+
+            // A System row's guard runs again when the row runs. A row shown
+            // while its guard held, as Home shows a bookmark, is refused once
+            // the guard fails, and its command never starts; it runs in the
+            // user session again once the guard holds. A guard too long to run
+            // refuses its row. The fake systemd-run records each start.
+            var gated = (await FindAsync( "gated" ))["omarchy:system.gated"];
+            var overlong = (await FindAsync( "overlong" ))["omarchy:system.overlong"];
+            var capture = Path.Combine( root, "calls" );
+            await WriteExecutableAsync( Path.Combine( root, "systemd-run" ), ArgvRecorder( capture ) );
+            Environment.SetEnvironmentVariable( "PATH", root );
+            LinuxActionExecutor executor = new( omarchyState: state );
+            File.Delete( gate );
+
+            var stale = await executor.ExecuteAsync( gated, gated.Actions.Single( ), "", default );
+            Equal( "Gated is not available right now.", stale.Message );
+
+            var hibernate = plain.Single( static value => value.Id == "omarchy:system.hibernate" );
+            Equal( "Hibernate is not available right now.", (await executor.ExecuteAsync( hibernate, hibernate.Actions.Single( ), "", default )).Message );
+            Equal( "Overlong is not available right now.", (await executor.ExecuteAsync( overlong, overlong.Actions.Single( ), "", default )).Message );
+
+            // A guard that gives no answer, here by ending its batch, refuses too.
+            SearchResult silent = new( )
+            {
+                Id = "omarchy:system.silent",
+                Title = "Silent",
+                Kind = ResultKinds.Omarchy,
+                SourceId = SourceIds.OmarchyControl
+            };
+
+            CommandAction silentRun = new( )
+            {
+                Id = "run",
+                Title = "Run",
+                Kind = "run-trusted-shell",
+                Arguments = new( StringComparer.Ordinal ) { ["command"] = "silent", ["menuRoot"] = "system", ["when"] = "kill -9 $$" }
+            };
+
+            Equal( "Silent is not available right now.", (await executor.ExecuteAsync( silent, silentRun, "", default )).Message );
+            True( !File.Exists( capture ) );
+
+            await File.WriteAllTextAsync( gate, "" );
+            True( (await executor.ExecuteAsync( gated, gated.Actions.Single( ), "", default )).Succeeded );
+            True( (await File.ReadAllTextAsync( capture )).EndsWith( "|/bin/sh|-lc|gated\n", StringComparison.Ordinal ) );
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable( "PATH", originalPath );
             Directory.Delete( root, recursive: true );
         }
     }

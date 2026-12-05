@@ -184,6 +184,7 @@ shell does not count; exclude that folder yourself instead.
 | `$XDG_DATA_HOME/dotnet/runfile`, `~/.dotnet/TelemetryStorageService` | .NET file-based app builds and telemetry queue |
 | `~/.aspire/{cache,logs,dashboard}` | Aspire CLI cache, logs and dashboard runs |
 | `$XDG_DATA_HOME/mise/downloads`, `~/.ghcup/cache` | Tool downloads |
+| `$XDG_DATA_HOME/Steam/{appcache,depotcache,steamapps/shadercache}` | Steam app, depot, and shader caches |
 
 **Packages and toolchains**
 
@@ -197,6 +198,7 @@ shell does not count; exclude that folder yourself instead.
 | `~/.sdkman/candidates`, `~/.ghcup/ghc`, `~/.stack/{programs,snapshots}`, `~/.julia/{packages,artifacts}`, `~/Android/Sdk` (`$ANDROID_HOME`, `$ANDROID_SDK_ROOT`) | JVM, Haskell, Julia and Android toolchains |
 | `$XDG_DATA_HOME/nvim/{lazy,mason}`, `$XDG_DATA_HOME/mise/{installs,dotnet-root}` | Neovim plugins and tools, mise installs |
 | `~/.vscode/extensions`, `~/.vscode-server`, `~/.cursor/extensions`, `$XDG_DATA_HOME/JetBrains` | Editor extensions and IDE data |
+| `~/.local/opt/Rider-<version>` | Standalone JetBrains Rider installations with a dotted numeric version such as `2026.3.0.1` |
 
 **AI coding agents**
 
@@ -222,7 +224,13 @@ shell does not count; exclude that folder yourself instead.
 | `$XDG_CONFIG_HOME/{chromium,google-chrome,BraveSoftware}`, also `~/.var/app/{org.chromium.Chromium,com.google.Chrome,com.brave.Browser}/config/…` and `~/snap/chromium/common/chromium` | Chromium, Chrome and Brave profiles | `NativeMessagingHosts` |
 | `$XDG_CONFIG_HOME/{Slack,Signal,discord}`, also `~/.var/app/{com.slack.Slack,org.signal.Signal,com.discordapp.Discord}` and `~/snap/{slack,signal-desktop,discord}` | Slack, Signal and Discord app data | |
 | `$XDG_DATA_HOME/flatpak` | Flatpak apps and runtimes | `overrides` |
+| `$XDG_DATA_HOME/Steam/{steamrt32,steamrt64}`, plus `SteamLinuxRuntime`, `SteamLinuxRuntime_{soldier,sniper,4}`, and `Proton - Experimental` in its `steamapps/common` | Steam runtimes and Proton Experimental | |
 | `$XDG_DATA_HOME/Steam` | Steam library (off) | |
+
+The Steam runtime and cache exclusions leave `userdata` and
+`steamapps/compatdata` eligible for indexing. The Steam library exclusion skips
+the Steam folder when it sits below an indexed folder. To skip explicit index
+roots at or inside Steam, disable them in **Indexed folders**.
 
 A folder that keeps entries is entered, and only the paths listed stay indexed,
 with everything below them; `*` in a kept path stands for any one name. Name and pattern rules apply below an indexed
