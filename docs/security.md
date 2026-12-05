@@ -81,8 +81,10 @@ system is read-only, files would be created with `UMask=0077`, and a daemon
 restart would kill the command. As with Omarchy's own menu, the action is done
 once the command has started: many rows open a terminal or a window that stays
 open, such as an install, so the daemon neither waits for the command nor limits
-how long it runs. The command's output goes to the user journal. A command that
-cannot start fails the action.
+how long it runs. The service lasts until the command's last process ends, so
+a terminal or window the command starts in the background is not stopped when
+the command's shell exits. The command's output goes to the user journal. A
+command that cannot start fails the action.
 
 Omarchy System rows are the rows listed in the System menu, by their ID or by
 a `parent` field in your menu extension. Those other than About, Screensaver,
