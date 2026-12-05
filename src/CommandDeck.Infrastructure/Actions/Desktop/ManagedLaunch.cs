@@ -87,7 +87,11 @@ internal static class ManagedLaunch
     // terminal or a window that stays open, through a whole install for one,
     // so a wait for the command would hold the launcher open over it and could
     // stop it at a time limit. --service-type=exec reports a command that
-    // cannot start.
+    // cannot start. ExitType=cgroup keeps the unit, and so what the command
+    // started, alive until its last process ends: systemd makes the shell a
+    // session leader, so Omarchy's "setsid uwsm-app" forks and the shell exits
+    // at once, and the default would then stop the unit and kill the fork
+    // before it opens anything.
     public static ValueTask<ActionExecutionResult> StartInSessionAsync( DesktopEntryCommand command, CancellationToken cancellationToken )
     {
         if ( !ProcessRunner.ExistsOnPath( SystemdCommandNames.Run ) )
@@ -95,8 +99,9 @@ internal static class ManagedLaunch
             return ValueTask.FromResult( ActionExecutionResult.Failure( "systemd-run is unavailable to run the command in the user session." ) );
         }
 
-        return RunAndReportAsync( SystemdCommandNames.Run, ["--user", "--quiet", "--collect", "--service-type=exec", "--", .. LiteralWords( command )],
-            null, cancellationToken, TimeSpan.FromSeconds( LaunchTimeoutSeconds ) );
+        string[] arguments = ["--user", "--quiet", "--collect", "--service-type=exec", "--property=ExitType=cgroup", "--", .. LiteralWords( command )];
+
+        return RunAndReportAsync( SystemdCommandNames.Run, arguments, null, cancellationToken, TimeSpan.FromSeconds( LaunchTimeoutSeconds ) );
     }
 
     private static string GetLaunchFailureMessage( string executable, ProcessResult result, bool exceeded )

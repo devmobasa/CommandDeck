@@ -48,7 +48,7 @@ public static partial class Program
             // One literal argument; the service manager reads "$$" as "$" and
             // expands no % specifier. Nothing waits for the command or limits it.
             Equal(
-                "systemd-run|--user|--quiet|--collect|--service-type=exec|" +
+                "systemd-run|--user|--quiet|--collect|--service-type=exec|--property=ExitType=cgroup|" +
                 ($"--|/bin/sh|-lc|choice=$$(synthetic-picker); [[ -n $$choice ]] && " +
                     $"synthetic-apply \"$$choice\" %h; : > '{ran}'\n"),
                 await File.ReadAllTextAsync( capture ) );
