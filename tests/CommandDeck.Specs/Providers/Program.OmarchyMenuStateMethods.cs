@@ -195,7 +195,11 @@ public static partial class Program
             throw new SpecSkippedException( "This fixture requires Linux bash." );
         }
 
-        const string menu = """
+        var zaps = string.Join( ",\n", Enumerable
+            .Range( 0, OmarchyMenuState.MaximumRows )
+            .Select( static index => $"\"style.zap{index:D2}\": {{\"label\":\"Zap\",\"action\":\"zap\"}}" ) );
+
+        var menu = $$"""
                             {
                               "apps": {"label":"Apps","provider":"apps"},
                               "apps.sleeper": {"label":"Sleeper app","action":"sleeper-app"},
@@ -207,7 +211,11 @@ public static partial class Program
                               "system.hibernate": {"label":"Hibernate","action":"hibernate","when":"false"},
                               "system.reboot": {"label":"Reboot","action":"reboot"},
                               "system.shutdown": {"label":"Shutdown","action":"shutdown"},
-                              "system.extra": {"label":"Extra","action":"extra"}
+                              "system.extra": {"label":"Extra","action":"extra"},
+                              "custom": {"label":"Custom"},
+                              "custom.poweroff": {"label":"Power off","parent":"system","action":"poweroff"},
+                              "system.zapper": {"label":"Zapper","action":"zapper","when":"false"},
+                              {{zaps}}
                             }
                             """;
 
@@ -257,6 +265,21 @@ public static partial class Program
                 .Metadata.GetValueOrDefault( "omarchyUnavailable" ) );
 
             True( !(await FindAsync( "sleeper" )).ContainsKey( "omarchy:apps.sleeper" ) );
+
+            // An extension entry listed in System by its parent asks first.
+            True( (await FindAsync( "power off" ))["omarchy:custom.poweroff"]
+                .Actions.Single( ) is { RequiresConfirmation: true, IsDestructive: true } );
+
+            // System rows are checked before the row limit cuts the list.
+            var zap = await FindAsync( "zap" );
+            True( zap.Count >= OmarchyMenuState.MaximumRows && !zap.ContainsKey( "omarchy:system.zapper" ) );
+
+            // A System row reached without a search, such as from Home, runs its
+            // guard again and is refused while it fails; its command never runs.
+            var hibernate = plain.Single( static value => value.Id == "omarchy:system.hibernate" );
+            var refused = await new LinuxActionExecutor( omarchyState: state ).ExecuteAsync( hibernate, hibernate.Actions.Single( ), "", default );
+            True( !refused.Succeeded );
+            Equal( "Hibernate is not available right now.", refused.Message );
         }
         finally
         {

@@ -14,6 +14,7 @@ public static partial class Program
                                             "style.theme.dark": {"label":"Dark","action":"synthetic-dark"},
                                             "style.font": {"label":"Font","provider":"fonts"},
                                             "style.font.reset": {"label":"Reset font","action":"synthetic-reset-font"},
+                                            "style.fontlink": {"label":"Font link","provider":"fonts","target":"style.theme"},
                                             "style.empty": {"label":"Empty"},
                                             "style.mid": {"label":"Mid","action":"synthetic-mid","aliases":["middle"]},
                                             "style.theme.light": {"label":"Light","action":"synthetic-light"},
@@ -72,7 +73,7 @@ public static partial class Program
 
         foreach ( var missing in new[]
                  {
-                     "omarchy:style.font", "omarchy:style.empty", "omarchy:apps", "omarchy:apps.editor"
+                     "omarchy:style.font", "omarchy:style.fontlink", "omarchy:style.empty", "omarchy:apps", "omarchy:apps.editor"
                  } )
         {
             True( !rows.ContainsKey( missing ) );

@@ -67,8 +67,11 @@ public sealed class OmarchyMenuState : IDisposable
             return results;
         }
 
+        // System rows are checked first, so the row limit never lets one show
+        // while its guard fails.
         var rows = results
             .Where( static result => result.Kind == ResultKinds.Omarchy )
+            .OrderByDescending( static result => IsSystemRow( result ) )
             .Take( MaximumRows )
             .ToArray( );
 
@@ -129,9 +132,52 @@ public sealed class OmarchyMenuState : IDisposable
         return new SearchResult( result ) { Metadata = metadata, Score = unavailable ? result.Score * UnavailableScoreWeight : result.Score };
     }
 
-    private static bool IsUnavailableSystemRow( SearchResult result ) =>
-        result.Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyUnavailable ) == "true" &&
+    // Runs a System row's guard again right before its action, so a row shown
+    // from Home, a bookmark, or an answer from before the guard changed cannot
+    // run while Omarchy's menu would hide it. A guard that gives no answer
+    // refuses the action. With menu state off no condition runs, as in search.
+    public async ValueTask<bool> AllowsSystemActionAsync( IReadOnlyDictionary<string, string> arguments, CancellationToken cancellationToken )
+    {
+        ArgumentNullException.ThrowIfNull( arguments );
+
+        var when = arguments.GetValueOrDefault( ResultMetadataKeys.OmarchyWhen );
+        if ( !_enabled( ) || arguments.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) != OmarchyMenu.SystemRoute || string.IsNullOrWhiteSpace( when ) ||
+             when.Length > MaximumConditionCharacters )
+        {
+            return true;
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken, _shutdown.Token );
+        bool? holds = null;
+
+        try
+        {
+            var result = await _run( "/usr/bin/env", BatchArguments( [when] ), BatchTimeout, CreateExecutionLimits( ), stop.Token )
+                .ConfigureAwait( false );
+
+            foreach ( var (_, answer) in Parse( result.StandardOutput, 1 ) )
+            {
+                holds = answer;
+            }
+        }
+        catch ( Exception exception ) when ( exception is not (OutOfMemoryException or OperationCanceledException) )
+        {
+            // No answer refuses the action below.
+        }
+
+        if ( holds is { } known )
+        {
+            _answers[when] = new Answer( known, _time.GetUtcNow( ) );
+        }
+
+        return holds == true;
+    }
+
+    private static bool IsSystemRow( SearchResult result ) =>
         result.Metadata.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) == OmarchyMenu.SystemRoute;
+
+    private static bool IsUnavailableSystemRow( SearchResult result ) =>
+        result.Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyUnavailable ) == "true" && IsSystemRow( result );
 
     private static string? Condition( SearchResult result, string key )
     {
@@ -183,10 +229,7 @@ public sealed class OmarchyMenuState : IDisposable
 
         try
         {
-            // Menu checks run during search. Skip login files and the startup
-            // file that non-interactive Bash can read from BASH_ENV.
-            string[] arguments = ["-u", "BASH_ENV", "/bin/bash", "-c", Script( conditions )];
-            var result = await _run( "/usr/bin/env", arguments, BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
+            var result = await _run( "/usr/bin/env", BatchArguments( conditions ), BatchTimeout, CreateExecutionLimits( ), _shutdown.Token )
                 .ConfigureAwait( false );
 
             var now = _time.GetUtcNow( );
@@ -214,6 +257,10 @@ public sealed class OmarchyMenuState : IDisposable
             }
         }
     }
+
+    // Menu checks run during search. Skip login files and the startup file that
+    // non-interactive Bash can read from BASH_ENV.
+    private static string[] BatchArguments( IReadOnlyList<string> conditions ) => ["-u", "BASH_ENV", "/bin/bash", "-c", Script( conditions )];
 
     // Each condition runs in its own subshell, so an `exit` ends only that one,
     // and reports `<index>:<0|1>`; its own output is discarded.

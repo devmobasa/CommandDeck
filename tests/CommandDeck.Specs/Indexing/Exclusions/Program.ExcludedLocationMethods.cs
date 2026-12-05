@@ -13,6 +13,7 @@ public static partial class Program
     {
         Run( "every built-in exclusion can be switched against its default", EveryBuiltInCanBeSwitched );
         Run( "a named folder rule matches whole folders below the indexed folder", NamedFolderRuleMatchesWholeFolders );
+        Run( "a versioned folder rule matches only install folders directly inside its scope", VersionedFolderRuleMatchesOnlyInstallFolders );
         Run( "tool variables add folders and never the home folder", ToolVariablesAddFolders );
         await RunAsync( "built-ins cover Flatpak and Snap installs and keep your browser files", BuiltInsCoverOtherInstallsAsync );
         await RunAsync( "Steam exclusions skip runtimes and caches while keeping saves searchable", SteamRuntimeAndCacheExclusionsAsync );
@@ -53,6 +54,26 @@ public static partial class Program
         True( !rule.Matches( "/r/p/.claude/worktrees", "/r/p/.claude/worktrees", "/r/p/.claude/worktrees", directory: true ) );
         True( !rule.Matches( "/r/p/.claude/worktrees/f/a", "/r/p/.claude/worktrees/f", "/r/p/.claude/worktrees/f", directory: true ) );
         True( rule.Matches( "/.claude/worktrees/f", "/", "/", directory: true ) );
+    }
+
+    private static void VersionedFolderRuleMatchesOnlyInstallFolders( )
+    {
+        ExcludedScopeRule rule = new( "rider-installs", "/h/.local/opt/Rider-<version>", "/h/.local/opt", "/h/.local/opt",
+            new HashSet<string>( StringComparer.Ordinal ) { "Rider" }, BuiltInExclusionKind.VersionedFolders );
+
+        True( rule.Matches( "/h/.local/opt/Rider-2026.3", "/h", "/h", directory: true ) );
+        True( rule.Matches( "/h/.local/opt/Rider-2026.3.0.1/lib/rider.so", "/h", "/h", directory: false ) );
+        // a file with an install's name is not an install folder.
+        True( !rule.Matches( "/h/.local/opt/Rider-2026.3", "/h", "/h", directory: false ) );
+
+        foreach ( var name in new[] { "Rider-2026", "Rider-2026.", "Rider-2026..3", "Rider-.3", "Rider-2026.3b", "rider-2026.3", "RiderX-2026.3" } )
+        {
+            True( !rule.Matches( "/h/.local/opt/" + name, "/h", "/h", directory: true ) );
+        }
+
+        True( !rule.Matches( "/h/.local/opt/other/Rider-2026.3", "/h", "/h", directory: true ) );
+        // an indexed install folder is indexed.
+        True( !rule.Matches( "/h/.local/opt/Rider-2026.3/lib", "/h/.local/opt/Rider-2026.3", "/h/.local/opt/Rider-2026.3", directory: true ) );
     }
 
     private static void ToolVariablesAddFolders( )

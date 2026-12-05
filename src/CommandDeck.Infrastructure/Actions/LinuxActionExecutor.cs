@@ -13,13 +13,13 @@ public sealed class LinuxActionExecutor : IActionExecutor
     public LinuxActionExecutor( ILauncherSearchPreferences? preferences = null, ClipboardHistoryProvider? clipboardHistory = null, HerdrClient? herdr = null,
         HerdrWindowActivator? herdrWindowActivator = null, BoundedProcessRunner? systemdRunner = null, ExternalProcessRunner? hyprlandRunner = null,
         BoundedProcessRunner? snippetClipboardRunner = null, HeyClient? hey = null, LinuxProcessTable? processTable = null, ProcessPinner? processPinner = null,
-        TimeProvider? timeProvider = null, HerdrAppClient? herdrApp = null )
+        TimeProvider? timeProvider = null, HerdrAppClient? herdrApp = null, OmarchyMenuState? omarchyState = null )
     {
         EditorLauncher editor = new( preferences );
 
         ILinuxActionHandler[] handlers =
         [
-            new DesktopActionHandler( editor, new ApplicationWindowFocus( hyprlandRunner ) ),
+            new DesktopActionHandler( editor, new ApplicationWindowFocus( hyprlandRunner ), omarchyState ),
             new ClipboardActionHandler( clipboardHistory, snippetClipboardRunner, timeProvider ),
             new SystemdActionHandler( editor, systemdRunner ),
             new HyprlandActionHandler( hyprlandRunner ),

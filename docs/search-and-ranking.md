@@ -496,7 +496,7 @@ Omarchy menu rows show the state Omarchy's own menu shows. A row whose `when`
 guard fails is dimmed and scores half as much; a row whose `checked` condition
 holds shows ✓. A System row whose guard fails is left out, as in Omarchy's
 menu, so Suspend does not show while sleep is turned off. Up to twelve Omarchy
-rows per search are checked in one bounded batch, cached by condition for twenty seconds. A search waits up to 120 ms for
+rows per search, System rows first, are checked in one bounded batch, cached by condition for twenty seconds. A search waits up to 120 ms for
 conditions it has never run and otherwise uses the last answers while a
 refresh runs, so a row can briefly show the previous state. A batch that times
 out or fails is cached the same way: its conditions keep their last answers (or
@@ -539,8 +539,10 @@ The rows of Omarchy's System menu are searchable like other menu rows, so
 `susp` finds Suspend, and the System submenu opens in the launcher. About,
 Screensaver, Lock, Suspend, and Hibernate run at once. Logout, Reboot, Reboot
 to BIOS, Shutdown, Restore This Snapshot, and any other System entry, including
-one from your menu extension, are marked destructive and ask for confirmation
-first. The rows run Omarchy's own commands, so Reboot closes apps the way
+one your menu extension adds or moves into System with `parent`, are marked
+destructive and ask for confirmation first. Before a System row runs, its
+`when` guard runs again, so a row from Home or a bookmark is refused while
+the guard fails. The rows run Omarchy's own commands, so Reboot closes apps the way
 Omarchy's menu does. The **System Menu** row, which opens Omarchy's own menu,
 keeps its own source, off by default.
 

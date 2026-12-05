@@ -186,7 +186,8 @@ public sealed partial class CommandDeckRuntime
                 AiGenerationCoordinator generations = new( preflights );
                 resources.OwnDisposable( generations );
 
-                LinuxActionExecutor actions = new( catalog, clipboardProvider, herdr, new HerdrWindowActivator( herdr ), hey: hey, herdrApp: herdrApp );
+                LinuxActionExecutor actions = new( catalog, clipboardProvider, herdr, new HerdrWindowActivator( herdr ), hey: hey, herdrApp: herdrApp,
+                    omarchyState: omarchyState );
 
                 AiOutputService outputs = new( generations, actions,
                     additionalOutputSource: ( owner, generation ) => runtime?.TryGetAgentOutput( owner, generation ) );

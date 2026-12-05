@@ -71,7 +71,8 @@ environment. The shell skips startup files and clears `BASH_ENV`. Each
 condition runs in its own subshell with stdin from `/dev/null` and its output
 discarded. The batch has a five-second timeout, a 256 MiB address-space cap, and
 bounded output, and shutdown cancels it. The query never enters the batch.
-Answers are cached for twenty seconds and only dim a row or mark it checked.
+Answers are cached for twenty seconds. They dim a row, mark it checked, or
+leave out a System row whose guard fails.
 
 An Omarchy row's action runs as a login shell in the user session, not in the
 daemon's sandbox: `systemd-run --user --wait` starts it as a transient service,
@@ -83,10 +84,13 @@ result, and the service manager stops a command still running a few seconds
 after that. Apps that Omarchy's launchers start through `uwsm-app`
 run in their own units and keep running.
 
-Omarchy System rows other than About, Screensaver, Lock, Suspend, and Hibernate
-can end the session, so they are marked destructive and the daemon runs them
-only after a confirmation. A System row whose `when` guard fails is left out
-of results.
+Omarchy System rows are the rows listed in the System menu, by their ID or by
+a `parent` field in your menu extension. Those other than About, Screensaver,
+Lock, Suspend, and Hibernate can end the session, so they are marked
+destructive and the daemon runs them only after a confirmation. A System row
+whose `when` guard fails is left out of results, and its guard runs again
+right before its action: a row reached from Home or from an old answer is
+refused while the guard fails or gives no answer.
 
 Process signals (`kill:`) are limited to processes whose real, effective, and
 saved user IDs are the user's own, and never reach CommandDeck itself. Each

@@ -10,7 +10,8 @@ namespace CommandDeck;
 // submenu rows when they list at least one row, directly or through a
 // `target` link. The Apps menu is left to application rows. A menu Omarchy
 // fills at runtime through a provider is not listed, but its own action
-// entries are. System entries that can end the session ask before they run.
+// entries are. Entries listed in the System menu, by dotted ID or by a
+// `parent` field, ask before they run when they can end the session.
 public sealed partial class OmarchyMenu
 {
     private const string ItemIdPrefix = "omarchy:";
@@ -194,10 +195,10 @@ public sealed partial class OmarchyMenu
             Icon = entry.Icon ?? DefaultIcon,
             Body = Join( entry.Id, title, entry.Command, entry.Target, entry.Provider, string.Join( ' ', entry.Aliases ) ),
             PayloadJson = PayloadWriter.Create( (ActionArgumentNames.Command, entry.Command), (ResultMetadataKeys.Source, entry.SourcePath),
-                (ResultMetadataKeys.MenuId, entry.Id), (ResultMetadataKeys.MenuRoot, RootOf( entry.Id )),
+                (ResultMetadataKeys.MenuId, entry.Id), (ResultMetadataKeys.MenuRoot, MenuRootOf( entry )),
                 (ResultMetadataKeys.SourceGroup, SourceIds.OmarchyControl), (ResultMetadataKeys.OmarchyWhen, entry.When),
                 (ResultMetadataKeys.OmarchyCheckedCondition, entry.Checked), (ResultMetadataKeys.OmarchyParent, ParentOf( entry )),
-                (ActionArgumentNames.Confirm, AsksFirst( entry.Id ) ? TrueValue : null) ),
+                (ActionArgumentNames.Confirm, AsksFirst( entry ) ? TrueValue : null) ),
             ProviderId = ProviderIds.Omarchy,
             SourceId = SourceIds.OmarchyControl
         };
@@ -278,7 +279,33 @@ public sealed partial class OmarchyMenu
 
     private static bool IsExcluded( string id ) => RootOf( id ) == AppsRoute;
 
-    private static bool AsksFirst( string id ) => RootOf( id ) == SystemRoute && !ImmediateSystemEntries.Contains( id );
+    private bool AsksFirst( MenuEntry entry ) => MenuRootOf( entry ) == SystemRoute && !ImmediateSystemEntries.Contains( entry.Id );
+
+    // The top-level menu an entry is listed in, following `parent` fields and
+    // dotted IDs: "system" for Logout, and for an extension entry whose parent
+    // is "system". A missing menu or a loop ends the walk at the last ID seen.
+    private string MenuRootOf( MenuEntry entry )
+    {
+        var current = entry;
+
+        for ( var depth = 0; depth <= MaximumDepth; depth++ )
+        {
+            var parent = ParentOf( current );
+            if ( parent is null || parent == RootId )
+            {
+                return RootOf( current.Id );
+            }
+
+            if ( !_entries.TryGetValue( parent, out var next ) )
+            {
+                return RootOf( parent );
+            }
+
+            current = next;
+        }
+
+        return RootOf( current.Id );
+    }
 
     private static string Join( params string?[] values ) =>
         string.Join( ' ', values.Where( static value => !string.IsNullOrWhiteSpace( value ) ) );
@@ -297,8 +324,8 @@ public sealed partial class OmarchyMenu
     {
         menu = default;
 
-        return target == RootId || IsExcluded( target ) || !_entries.TryGetValue( target, out menu ) || menu.IsAction || menu.IsProvided ||
-               menu.IsLink && target != entry.Id;
+        return entry.IsProvided || target == RootId || IsExcluded( target ) || !_entries.TryGetValue( target, out menu ) || menu.IsAction ||
+               menu.IsProvided || menu.IsLink && target != entry.Id;
     }
 
     private string GetParentLabel( string[] segments, int index, string parent )
@@ -322,7 +349,7 @@ public sealed partial class OmarchyMenu
             Icon = entry.Icon ?? DefaultIcon,
             Body = Join( entry.Id, title, entry.Target, string.Join( ' ', entry.Aliases ) ),
             PayloadJson = PayloadWriter.Create( (ResultMetadataKeys.Source, entry.SourcePath), (ResultMetadataKeys.MenuId, entry.Id),
-                (ResultMetadataKeys.MenuRoot, RootOf( entry.Id )), (ResultMetadataKeys.SourceGroup, SourceIds.OmarchyControl),
+                (ResultMetadataKeys.MenuRoot, MenuRootOf( entry )), (ResultMetadataKeys.SourceGroup, SourceIds.OmarchyControl),
                 (ResultMetadataKeys.OmarchyWhen, entry.When), (ResultMetadataKeys.OmarchyCheckedCondition, entry.Checked),
                 (ResultMetadataKeys.OmarchyParent, ParentOf( entry )), (ResultMetadataKeys.OmarchyMenu, target), (ResultMetadataKeys.OmarchyMenuPath, menuPath),
                 (ResultMetadataKeys.OmarchyMenuItems, items.ToString( System.Globalization.CultureInfo.InvariantCulture )) ),
