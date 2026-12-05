@@ -8,19 +8,33 @@ namespace CommandDeck;
 // implies ("root" at the top), and a menu lists its entries in that order.
 // Entries with an action become action rows; entries without one become
 // submenu rows when they list at least one row, directly or through a
-// `target` link. The Apps and System menus are left to their own surfaces,
-// and menus Omarchy fills at runtime through a provider list nothing here.
+// `target` link. The Apps menu is left to application rows. A menu Omarchy
+// fills at runtime through a provider is not listed, but its own action
+// entries are. System entries that can end the session ask before they run.
 public sealed partial class OmarchyMenu
 {
     private const string ItemIdPrefix = "omarchy:";
     private const string RouteIdPrefix = "omarchy-route:";
 
-    private const string SystemRoute = "system";
+    private const string AppsRoute = "apps";
+    internal const string SystemRoute = "system";
     private const string DefaultIcon = "omarchy";
     private const string TrueValue = "true";
 
     public const string RootId = "root";
     private const int MaximumDepth = 32;
+
+    // System entries that keep the session running. Every other System entry,
+    // such as Logout, Reboot, Shutdown, or one from the menu extension, asks
+    // for confirmation before it runs.
+    private static readonly HashSet<string> ImmediateSystemEntries = new( StringComparer.Ordinal )
+    {
+        "system.about",
+        "system.screensaver",
+        "system.lock",
+        "system.suspend",
+        "system.hibernate"
+    };
 
     private readonly Dictionary<string, MenuEntry> _entries;
     private readonly Dictionary<string, List<string>> _children;
@@ -182,7 +196,8 @@ public sealed partial class OmarchyMenu
             PayloadJson = PayloadWriter.Create( (ActionArgumentNames.Command, entry.Command), (ResultMetadataKeys.Source, entry.SourcePath),
                 (ResultMetadataKeys.MenuId, entry.Id), (ResultMetadataKeys.MenuRoot, RootOf( entry.Id )),
                 (ResultMetadataKeys.SourceGroup, SourceIds.OmarchyControl), (ResultMetadataKeys.OmarchyWhen, entry.When),
-                (ResultMetadataKeys.OmarchyCheckedCondition, entry.Checked), (ResultMetadataKeys.OmarchyParent, ParentOf( entry )) ),
+                (ResultMetadataKeys.OmarchyCheckedCondition, entry.Checked), (ResultMetadataKeys.OmarchyParent, ParentOf( entry )),
+                (ActionArgumentNames.Confirm, AsksFirst( entry.Id ) ? TrueValue : null) ),
             ProviderId = ProviderIds.Omarchy,
             SourceId = SourceIds.OmarchyControl
         };
@@ -261,14 +276,16 @@ public sealed partial class OmarchyMenu
     private static string RootOf( string id ) => id
         .Split( '.', 2 )[0];
 
-    private static bool IsExcluded( string id ) => RootOf( id ) is "apps" or SystemRoute;
+    private static bool IsExcluded( string id ) => RootOf( id ) == AppsRoute;
+
+    private static bool AsksFirst( string id ) => RootOf( id ) == SystemRoute && !ImmediateSystemEntries.Contains( id );
 
     private static string Join( params string?[] values ) =>
         string.Join( ' ', values.Where( static value => !string.IsNullOrWhiteSpace( value ) ) );
 
     private bool IsUnavailableMenu( string menuId )
     {
-        return !_entries.TryGetValue( menuId, out var entry ) || entry.IsAction || entry.IsLink || IsExcluded( menuId );
+        return !_entries.TryGetValue( menuId, out var entry ) || entry.IsAction || entry.IsLink || entry.IsProvided || IsExcluded( menuId );
     }
 
     private int CountSubmenuItems( MenuEntry entry, int depth, string target )
@@ -280,7 +297,8 @@ public sealed partial class OmarchyMenu
     {
         menu = default;
 
-        return target == RootId || IsExcluded( target ) || !_entries.TryGetValue( target, out menu ) || menu.IsAction || menu.IsLink && target != entry.Id;
+        return target == RootId || IsExcluded( target ) || !_entries.TryGetValue( target, out menu ) || menu.IsAction || menu.IsProvided ||
+               menu.IsLink && target != entry.Id;
     }
 
     private string GetParentLabel( string[] segments, int index, string parent )

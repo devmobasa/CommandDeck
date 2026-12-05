@@ -83,6 +83,11 @@ result, and the service manager stops a command still running a few seconds
 after that. Apps that Omarchy's launchers start through `uwsm-app`
 run in their own units and keep running.
 
+Omarchy System rows other than About, Screensaver, Lock, Suspend, and Hibernate
+can end the session, so they are marked destructive and the daemon runs them
+only after a confirmation. A System row whose `when` guard fails is left out
+of results.
+
 Process signals (`kill:`) are limited to processes whose real, effective, and
 saved user IDs are the user's own, and never reach CommandDeck itself. Each
 signal needs a confirmation that names the PID and process. The daemon pins the

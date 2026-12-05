@@ -172,6 +172,9 @@ public sealed partial class OmarchyMenu
         public bool IsAction => !string.IsNullOrWhiteSpace( Command );
 
         public bool IsLink => !IsAction && !string.IsNullOrWhiteSpace( Target );
+
+        // A menu Omarchy fills at runtime, which CommandDeck cannot list.
+        public bool IsProvided => !IsAction && !string.IsNullOrWhiteSpace( Provider );
     }
 
     private static bool IsQualifiedLink( JsonProperty property )

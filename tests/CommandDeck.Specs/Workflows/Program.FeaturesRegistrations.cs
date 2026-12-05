@@ -190,7 +190,7 @@ public static partial class Program
         await RunAsync( "window icons follow desktop entry match order", WindowIconsFollowDesktopEntryMatchOrderAsync );
         await RunAsync( "configuration results collapse per source and windows win equal scores", ConfigurationResultsCollapsePerSourceAsync );
 
-        Run( "Omarchy current menu routes preserve IDs and hide power leaves", OmarchyCurrentMenuRoutesPreserveIds );
+        Run( "Omarchy current menu routes preserve IDs and ask before power leaves", OmarchyCurrentMenuRoutesPreserveIds );
         Run( "shortcut inspection reports effective matching chords", ShortcutInspectionReportsEffectiveChords );
 
         await RunAsync( "shortcut inspection distinguishes unconfigured and failed inspection", ShortcutInspectionDistinguishesFailuresAsync );

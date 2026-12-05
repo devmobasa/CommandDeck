@@ -57,7 +57,9 @@ public sealed class OmarchyMenuState : IDisposable
     }
 
     // Marks the first rows with the answers known after a brief wait. An
-    // unavailable row keeps its actions and scores half as much.
+    // unavailable row keeps its actions and scores half as much. An
+    // unavailable System row is left out instead, as in Omarchy's menu, so
+    // Suspend does not show while sleep is turned off.
     public async ValueTask<IReadOnlyList<SearchResult>> ApplyAsync( IReadOnlyList<SearchResult> results, CancellationToken cancellationToken )
     {
         if ( !_enabled( ) )
@@ -92,7 +94,12 @@ public sealed class OmarchyMenuState : IDisposable
             }
         }
 
-        return [.. results.Select( result => rows.Contains( result ) ? Mark( result ) : result )];
+        return
+        [
+            .. results
+                .Select( result => rows.Contains( result ) ? Mark( result ) : result )
+                .Where( static result => !IsUnavailableSystemRow( result ) )
+        ];
     }
 
     private SearchResult Mark( SearchResult result )
@@ -121,6 +128,10 @@ public sealed class OmarchyMenuState : IDisposable
 
         return new SearchResult( result ) { Metadata = metadata, Score = unavailable ? result.Score * UnavailableScoreWeight : result.Score };
     }
+
+    private static bool IsUnavailableSystemRow( SearchResult result ) =>
+        result.Metadata.GetValueOrDefault( ResultMetadataKeys.OmarchyUnavailable ) == "true" &&
+        result.Metadata.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) == OmarchyMenu.SystemRoute;
 
     private static string? Condition( SearchResult result, string key )
     {

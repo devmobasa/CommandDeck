@@ -157,8 +157,12 @@ public static partial class Program
         True( items.Any( item => item is { StableId: "omarchy-route:root", SourceId: "omarchy-control" } ) );
         True( items.Any( item => item is { StableId: "omarchy-route:system", SourceId: "omarchy-system" } ) );
 
-        True( items.All( item => !item.StableId.Contains( "system.reboot", StringComparison.Ordinal ) &&
-                                 !item.StableId.Contains( "system.shutdown", StringComparison.Ordinal ) ) );
+        foreach ( var power in new[] { "omarchy:system.reboot", "omarchy:system.shutdown" } )
+        {
+            True( items
+                .Single( item => item.StableId == power )
+                .PayloadJson!.Contains( "\"confirm\":\"true\"", StringComparison.Ordinal ) );
+        }
 
         True( items.All( item => item.StableId != "omarchy:apps" ) );
     }

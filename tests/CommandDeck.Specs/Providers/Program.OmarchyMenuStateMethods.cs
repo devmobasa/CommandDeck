@@ -184,6 +184,86 @@ public static partial class Program
         }
     }
 
+    // System rows are searchable like other menu rows. Rows that can end the
+    // session ask first and are marked destructive; Lock and Suspend run at
+    // once. A System row whose guard fails is left out, as in Omarchy's menu,
+    // while other unavailable rows stay dimmed. Apps rows stay out.
+    private static async Task OmarchySystemRowsAskFirstAndHideWhenUnavailableAsync( )
+    {
+        if ( !OperatingSystem.IsLinux( ) || !File.Exists( "/bin/bash" ) )
+        {
+            throw new SpecSkippedException( "This fixture requires Linux bash." );
+        }
+
+        const string menu = """
+                            {
+                              "apps": {"label":"Apps","provider":"apps"},
+                              "apps.sleeper": {"label":"Sleeper app","action":"sleeper-app"},
+                              "style": {"label":"Style"},
+                              "style.sleepy": {"label":"Sleepy style","action":"sleepy","when":"false"},
+                              "system": {"label":"System","aliases":["power-menu"]},
+                              "system.lock": {"label":"Lock","action":"lock"},
+                              "system.suspend": {"label":"Suspend","action":"suspend","when":"true"},
+                              "system.hibernate": {"label":"Hibernate","action":"hibernate","when":"false"},
+                              "system.reboot": {"label":"Reboot","action":"reboot"},
+                              "system.shutdown": {"label":"Shutdown","action":"shutdown"},
+                              "system.extra": {"label":"Extra","action":"extra"}
+                            }
+                            """;
+
+        var items = OmarchyMenuScanner.ParseDocuments( [new OmarchyMenuDocument( "menu.jsonc", menu )] );
+        var root = SpecTemporaryFiles.CreateDirectory( "commanddeck-omarchy-system-" ).FullName;
+
+        try
+        {
+            await using SqliteCatalog catalog = new( new StorageOptions { DatabasePath = Path.Combine( root, "catalog.db" ) } );
+
+            await catalog.InitializeAsync( default );
+            await catalog.ReplaceAllAsync( AsAsync( items ), null, default );
+            RecordingBashRunner runner = new( );
+            using OmarchyMenuState state = new( runner.RunAsync, TimeProvider.System, TimeSpan.FromSeconds( 10 ) );
+            CatalogSearchProvider provider = new( catalog, null, state );
+
+            async Task<Dictionary<string, SearchResult>> FindAsync( string query ) =>
+                (await provider.SearchAsync( QueryParser.Parse( query ), new SearchRequest { Query = query }, default )).ToDictionary(
+                    static value => value.Id, StringComparer.Ordinal );
+
+            var plain = await new CatalogSearchProvider( catalog ).SearchAsync( QueryParser.Parse( "hibernate" ), new SearchRequest { Query = "hibernate" },
+                default );
+
+            True( plain.Any( static value => value.Id == "omarchy:system.hibernate" ) );
+
+            var system = await FindAsync( "system" );
+            True( !system.ContainsKey( "omarchy:system.hibernate" ) );
+            Equal( "browse-omarchy-menu", system["omarchy:system"]
+                .Actions.Single( ).Kind );
+
+            foreach ( var id in new[] { "omarchy:system.lock", "omarchy:system.suspend" } )
+            {
+                True( system[id]
+                    .Actions.Single( ) is { Kind: "run-trusted-shell", RequiresConfirmation: false, IsDestructive: false } );
+            }
+
+            True( !system["omarchy:system.suspend"]
+                .Metadata.ContainsKey( "omarchyUnavailable" ) );
+
+            foreach ( var id in new[] { "omarchy:system.reboot", "omarchy:system.shutdown", "omarchy:system.extra" } )
+            {
+                True( system[id]
+                    .Actions.Single( ) is { Kind: "run-trusted-shell", RequiresConfirmation: true, IsDestructive: true } );
+            }
+
+            Equal( "true", (await FindAsync( "sleepy" ))["omarchy:style.sleepy"]
+                .Metadata.GetValueOrDefault( "omarchyUnavailable" ) );
+
+            True( !(await FindAsync( "sleeper" )).ContainsKey( "omarchy:apps.sleeper" ) );
+        }
+        finally
+        {
+            Directory.Delete( root, recursive: true );
+        }
+    }
+
     // A batch that answers nothing is cached like an answer. Concurrent
     // searches share one batch; later searches neither run nor wait for it
     // until it is stale, and then refresh it without waiting. A failed refresh
