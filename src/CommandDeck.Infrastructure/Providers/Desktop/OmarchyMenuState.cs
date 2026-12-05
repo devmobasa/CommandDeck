@@ -67,11 +67,12 @@ public sealed class OmarchyMenuState : IDisposable
             return results;
         }
 
-        // System rows are checked first, so the row limit never lets one show
-        // while its guard fails.
+        // Guarded System rows are checked first, then other rows with a
+        // condition, so the row limit is spent where an answer changes a row.
         var rows = results
             .Where( static result => result.Kind == ResultKinds.Omarchy )
-            .OrderByDescending( static result => IsSystemRow( result ) )
+            .OrderByDescending( static result => IsSystemRow( result ) && Condition( result, ResultMetadataKeys.OmarchyWhen ) is not null )
+            .ThenByDescending( static result => HasCondition( result ) )
             .Take( MaximumRows )
             .ToArray( );
 
@@ -134,17 +135,22 @@ public sealed class OmarchyMenuState : IDisposable
 
     // Runs a System row's guard again right before its action, so a row shown
     // from Home, a bookmark, or an answer from before the guard changed cannot
-    // run while Omarchy's menu would hide it. A guard that gives no answer
-    // refuses the action. With menu state off no condition runs, as in search.
+    // run while Omarchy's menu would hide it. A guard that gives no answer, or
+    // is too long to run, refuses the action. With menu state off no
+    // condition runs, as in search.
     public async ValueTask<bool> AllowsSystemActionAsync( IReadOnlyDictionary<string, string> arguments, CancellationToken cancellationToken )
     {
         ArgumentNullException.ThrowIfNull( arguments );
 
         var when = arguments.GetValueOrDefault( ResultMetadataKeys.OmarchyWhen );
-        if ( !_enabled( ) || arguments.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) != OmarchyMenu.SystemRoute || string.IsNullOrWhiteSpace( when ) ||
-             when.Length > MaximumConditionCharacters )
+        if ( !_enabled( ) || arguments.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) != OmarchyMenu.SystemRoute || string.IsNullOrWhiteSpace( when ) )
         {
             return true;
+        }
+
+        if ( when.Length > MaximumConditionCharacters )
+        {
+            return false;
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken, _shutdown.Token );
@@ -172,6 +178,9 @@ public sealed class OmarchyMenuState : IDisposable
 
         return holds == true;
     }
+
+    private static bool HasCondition( SearchResult result ) =>
+        Condition( result, ResultMetadataKeys.OmarchyWhen ) is not null || Condition( result, ResultMetadataKeys.OmarchyCheckedCondition ) is not null;
 
     private static bool IsSystemRow( SearchResult result ) =>
         result.Metadata.GetValueOrDefault( ResultMetadataKeys.MenuRoot ) == OmarchyMenu.SystemRoute;

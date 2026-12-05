@@ -87,10 +87,11 @@ run in their own units and keep running.
 Omarchy System rows are the rows listed in the System menu, by their ID or by
 a `parent` field in your menu extension. Those other than About, Screensaver,
 Lock, Suspend, and Hibernate can end the session, so they are marked
-destructive and the daemon runs them only after a confirmation. A System row
-whose `when` guard fails is left out of results, and its guard runs again
-right before its action: a row reached from Home or from an old answer is
-refused while the guard fails or gives no answer.
+destructive and the daemon runs them only after a confirmation. Search leaves
+out a System row whose `when` guard fails; Home lists bookmarked and recent
+rows without checking guards. With Omarchy menu state on, a System row's guard
+runs again right before its action, and the action is refused while the guard
+fails, gives no answer, or is too long to run. With it off, no guard runs.
 
 Process signals (`kill:`) are limited to processes whose real, effective, and
 saved user IDs are the user's own, and never reach CommandDeck itself. Each

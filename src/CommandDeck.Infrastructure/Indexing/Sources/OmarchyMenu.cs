@@ -282,14 +282,21 @@ public sealed partial class OmarchyMenu
     private bool AsksFirst( MenuEntry entry ) => MenuRootOf( entry ) == SystemRoute && !ImmediateSystemEntries.Contains( entry.Id );
 
     // The top-level menu an entry is listed in, following `parent` fields and
-    // dotted IDs: "system" for Logout, and for an extension entry whose parent
-    // is "system". A missing menu or a loop ends the walk at the last ID seen.
+    // dotted IDs. Any entry inside the System menu counts as "system": Logout,
+    // an extension entry whose parent is "system", and System's own rows after
+    // an extension moves System under another menu. A missing menu or a loop
+    // ends the walk at the last ID seen.
     private string MenuRootOf( MenuEntry entry )
     {
         var current = entry;
 
         for ( var depth = 0; depth <= MaximumDepth; depth++ )
         {
+            if ( current.Id == SystemRoute )
+            {
+                return SystemRoute;
+            }
+
             var parent = ParentOf( current );
             if ( parent is null || parent == RootId )
             {

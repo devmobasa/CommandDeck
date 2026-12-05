@@ -202,6 +202,9 @@ internal sealed class DesktopActionHandler( EditorLauncher editor, ApplicationWi
             return ActionExecutionResult.Failure( $"{result.Title} is not available right now." );
         }
 
+        // A request cancelled during the guard check never starts the command.
+        cancellationToken.ThrowIfCancellationRequested( );
+
         var run = await ManagedLaunch
             .RunInSessionAsync( new DesktopEntryCommand { Executable = "/bin/sh", Arguments = ["-lc", command] }, TimeSpan.FromMinutes( ShellTimeoutMinutes ),
                 cancellationToken )

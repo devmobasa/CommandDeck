@@ -503,7 +503,8 @@ out or fails is cached the same way: its conditions keep their last answers (or
 leave rows unmarked) and run again only once stale. Actions are unchanged
 either way. Turn off Omarchy menu state in Settings > Search to run no
 conditions; `search.omarchyMenuState=false` does the same until a choice is made
-there. With it off, System rows show whatever their guards would say.
+there. With it off, no guard runs: System rows always show and run without a
+check.
 
 ## Omarchy submenus
 
@@ -540,9 +541,10 @@ The rows of Omarchy's System menu are searchable like other menu rows, so
 Screensaver, Lock, Suspend, and Hibernate run at once. Logout, Reboot, Reboot
 to BIOS, Shutdown, Restore This Snapshot, and any other System entry, including
 one your menu extension adds or moves into System with `parent`, are marked
-destructive and ask for confirmation first. Before a System row runs, its
-`when` guard runs again, so a row from Home or a bookmark is refused while
-the guard fails. The rows run Omarchy's own commands, so Reboot closes apps the way
+destructive and ask for confirmation first. Home lists bookmarked and recent
+System rows without checking their guards, but before a System row runs, its
+`when` guard runs again: the row is refused while the guard fails, gives no
+answer, or is too long to run. With Omarchy menu state off, no guard runs. The rows run Omarchy's own commands, so Reboot closes apps the way
 Omarchy's menu does. The **System Menu** row, which opens Omarchy's own menu,
 keeps its own source, off by default.
 
