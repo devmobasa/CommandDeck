@@ -80,7 +80,8 @@ jobs:
 
   qml:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # Quickshell and a current Qt 6 come from Arch, which Omarchy is built on.
+    # A current Qt 6 comes from Arch, which Omarchy is built on, and Quickshell
+    # from Omarchy's own package repository, as on an Omarchy machine.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
@@ -97,8 +98,22 @@ jobs:
       QT_QPA_PLATFORMTHEME: generic
       QT_QUICK_CONTROLS_STYLE: Basic
     steps:
+      - name: Trust Omarchy's package repository
+        # CommandDeck's QML targets Omarchy's Quickshell build, which is newer
+        # than Arch's Quickshell release and has APIs that release lacks. As
+        # omarchy-update-keyring does, the packaging key comes from Omarchy's
+        # Web Key Directory, and only its pinned fingerprint is trusted.
+        run: |
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          gpg --batch --quiet --auto-key-locate clear,nodefault,wkd --locate-external-keys pkgs@omarchy.org
+          gpg --batch --export 40DFB630FF42BCFFB047046CF0134EE680CAC571 >"$GNUPGHOME/omarchy.gpg"
+          pacman-key --init
+          pacman-key --add "$GNUPGHOME/omarchy.gpg"
+          pacman-key --lsign-key 40DFB630FF42BCFFB047046CF0134EE680CAC571
+          printf '\n[omarchy]\nServer = https://pkgs.omarchy.org/stable/$arch\n' >>/etc/pacman.conf
       - name: Install Quickshell, Qt 6 QML tools, and a headless compositor
-        run: pacman -Syu --noconfirm --needed git icu quickshell qt6-declarative sway wtype
+        run: pacman -Syu --noconfirm --needed git icu omarchy/quickshell qt6-declarative sway wtype
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
