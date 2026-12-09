@@ -33,6 +33,10 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     private FileStream? _ownerLease;
     private bool _unflushed;
 
+    // Lines in the journal file, applied or not: compaction waits until the
+    // applied ones are at least half of them.
+    private long _journalLines;
+
     public IncrementalEventJournal( string databasePath ) : this( databasePath, static stream => stream.Flush( flushToDisk: true ), ReadBootId( ) )
     {
     }
@@ -152,6 +156,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
 
             _unflushed = true;
             _events.Add( entry );
+            _journalLines++;
             LastSequence = sequence;
 
             return sequence;
@@ -222,6 +227,16 @@ internal sealed partial class IncrementalEventJournal : IDisposable
             ExtractorVersion = extractorVersion;
             WriteState( );
             _events.RemoveAll( value => value.Sequence <= _checkpoint );
+
+            // A burst is applied one batch at a time. Rewriting the retained
+            // events after each batch would copy the burst's tail once per batch;
+            // applied lines left in the file are skipped on reading, because the
+            // state above already records the checkpoint past them.
+            if ( !NeedsCompaction( ) )
+            {
+                return;
+            }
+
             RewriteJournal( );
 
             // The rewrite flushed every retained event, and the caller has
@@ -279,6 +294,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                     continue;
                 }
 
+                _journalLines++;
                 var entry = Deserialize( line );
                 if ( entry is null )
                 {
@@ -287,7 +303,12 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                     continue;
                 }
 
-                _events.Add( entry );
+                // Lines applied before the last compaction stay in the file.
+                if ( entry.Sequence > _checkpoint )
+                {
+                    _events.Add( entry );
+                }
+
                 LastSequence = Math.Max( LastSequence, entry.Sequence );
             }
         }
@@ -339,6 +360,12 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         File.Move( temporaryPath, _journalPath, overwrite: true );
         EnsurePrivateMode( _journalPath );
         LinuxDirectoryDurability.FlushParent( _journalPath );
+        _journalLines = _events.Count;
+    }
+
+    private bool NeedsCompaction( )
+    {
+        return _events.Count == 0 || IsCorrupted || UnsyncedWindowLost || _journalLines - _events.Count >= _events.Count;
     }
 
     private static string Serialize( IncrementalJournalEvent entry ) =>

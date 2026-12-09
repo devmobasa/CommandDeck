@@ -6,6 +6,63 @@ public static partial class Program
 {
     private static readonly string[] JournalFileSuffixes = [".index-events", ".index-state", ".index-window"];
 
+    // A burst is applied in batches; each checkpoint must not copy the rest of
+    // the burst again. Applied lines stay until they are half the file, and a
+    // restart skips them because the state records the checkpoint past them.
+    private static void IncrementalJournalCompactsOnlyOnceHalfIsApplied( )
+    {
+        var root = CreateIncrementalSpecRoot( );
+        Directory.CreateDirectory( root );
+        var database = Path.Combine( root, "catalog.db" );
+        var journalPath = database + ".index-events";
+
+        try
+        {
+            using ( var journal = CreateCountingJournal( database, "boot-a", static ( ) =>
+            {
+            } ) )
+            {
+                True( journal.Initialize( ) );
+
+                for ( var index = 0; index < 100; index++ )
+                {
+                    journal.Append( IncrementalEventKind.Upsert, $"/burst/file-{index}.txt", null );
+                }
+
+                journal.Commit( );
+                journal.AdvanceCheckpoint( 30, null );
+                Equal( 100, File.ReadAllLines( journalPath ).Length );
+                Equal( 70L, journal.PendingCount );
+
+                journal.AdvanceCheckpoint( 50, null );
+                Equal( 50, File.ReadAllLines( journalPath ).Length );
+                Equal( "51", File.ReadAllLines( journalPath )[0].Split( '|' )[0] );
+
+                journal.AdvanceCheckpoint( 60, null );
+                Equal( 50, File.ReadAllLines( journalPath ).Length );
+            }
+
+            using ( var reopened = CreateCountingJournal( database, "boot-a", static ( ) =>
+            {
+            } ) )
+            {
+                True( reopened.Initialize( ) );
+                True( !reopened.IsCorrupted );
+                var pending = reopened.ReadPending( );
+                Equal( 40, pending.Count );
+                Equal( 61L, pending[0].Sequence );
+                Equal( 100L, reopened.LastSequence );
+
+                reopened.AdvanceCheckpoint( 100, null );
+                Equal( 0, File.ReadAllLines( journalPath ).Length );
+            }
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( root );
+        }
+    }
+
     private static void IncrementalJournalGroupCommitsBursts( )
     {
         var root = CreateIncrementalSpecRoot( );

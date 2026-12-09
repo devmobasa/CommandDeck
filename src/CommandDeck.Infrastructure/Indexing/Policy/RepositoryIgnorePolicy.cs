@@ -12,13 +12,15 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
     private const int MaximumPatternCharacters = 1024;
     private readonly ConcurrentDictionary<string, CachedRules> _rules = new( StringComparer.Ordinal );
 
-    public IndexExclusion? Match( string path, bool directory )
+    // root is the indexed root that holds path, when there is one: the folders
+    // above it are not watched, so their missing ignore files stay registered.
+    public IndexExclusion? Match( string path, bool directory, CanonicalPathBoundary? root = null )
     {
         var context = RepositoryContext.Outside;
 
         foreach ( var ancestor in Ancestors( path, directory ) )
         {
-            var exclusion = EnterDirectory( context, ancestor, markers: null, out context );
+            var exclusion = EnterDirectory( context, ancestor, markers: null, out context, IsAboveRoot( ancestor, root ) );
             if ( exclusion is not null )
             {
                 return exclusion;
@@ -30,7 +32,10 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
 
     // Applies the rules in force at the parent to a directory, then adds the
     // rules that directory contributes for its own descendants.
-    public IndexExclusion? EnterDirectory( RepositoryContext parent, string directory, IReadOnlySet<string>? markers, out RepositoryContext context )
+    // aboveRoot marks a folder above the indexed root, where no watch reports
+    // an ignore file created later.
+    public IndexExclusion? EnterDirectory( RepositoryContext parent, string directory, IReadOnlySet<string>? markers, out RepositoryContext context,
+        bool aboveRoot = false )
     {
         context = parent;
 
@@ -42,7 +47,8 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
             return exclusion;
         }
 
-        var repository = (markers ?? inputs.Markers( directory )).Contains( IndexingConstants.GitDirectoryName );
+        markers ??= inputs.Markers( directory );
+        var repository = markers.Contains( IndexingConstants.GitDirectoryName );
         if ( IsOutsideRepository( parent, repository ) )
         {
             return null;
@@ -64,14 +70,24 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
             }
         }
 
-        scopes.Add( ReadRules( directory, Path.Combine( directory, RepositoryFileNames.GitIgnoreFileName ) ) );
+        // Inside a root, only a directory that has an ignore file gets a rule
+        // scope. Registering the missing ones made every folder of every repository
+        // a control file, which filled the policy snapshot past its limit, so each
+        // start rescanned every root. A file created later is still seen: the
+        // directory's marker fingerprint records whether it has one, and a watcher
+        // event for the name rescans the directory. Above the root nothing watches
+        // the name, so the registered file is what gets its folder watched.
+        if ( aboveRoot || markers.Contains( RepositoryFileNames.GitIgnoreFileName ) )
+        {
+            scopes.Add( ReadRules( directory, Path.Combine( directory, RepositoryFileNames.GitIgnoreFileName ) ) );
+        }
 
         context = new RepositoryContext( [.. scopes], InRepository: true );
 
         return null;
     }
 
-    public IndexExclusion? MatchFile( RepositoryContext parent, string path )
+    public IndexExclusion? MatchFile( RepositoryContext parent, string path, CanonicalPathBoundary root )
     {
         foreach ( var scope in parent.Scopes )
         {
@@ -81,11 +97,18 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
                 // A changed rule can exclude a directory that this traversal
                 // already entered. Recheck ancestry until a fresh context is
                 // built, rather than testing a directory-only rule as a file.
-                return Match( path, directory: false );
+                return Match( path, directory: false, root );
             }
         }
 
         return MatchScopes( parent.Scopes, path, directory: false );
+    }
+
+    // A root reached through a symbolic link holds paths under both its
+    // configured and its resolved path.
+    internal static bool IsAboveRoot( string directory, CanonicalPathBoundary? root )
+    {
+        return root is null || !root.Contains( directory );
     }
 
     internal static string[] Ancestors( string path, bool includeLeaf )

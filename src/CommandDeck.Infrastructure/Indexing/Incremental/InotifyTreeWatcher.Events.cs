@@ -9,6 +9,7 @@ internal sealed partial class InotifyTreeWatcher
     // Linux inotify(7) flags.
     private const uint Modified = 0x00000002;
     private const uint AttributesChanged = 0x00000004;
+    private const uint ClosedAfterWrite = 0x00000008;
     private const uint MovedFrom = 0x00000040;
     private const uint MovedTo = 0x00000080;
     private const uint Created = 0x00000100;
@@ -23,7 +24,10 @@ internal sealed partial class InotifyTreeWatcher
     private const uint IsDirectory = 0x40000000;
     private const int EventHeaderBytes = 16;
 
-    internal const uint WatchMask = Modified |
+    // A file changes once when its writer closes it, not once per write: a log or
+    // recording held open under a home-folder root otherwise reports every write
+    // call, and each one costs a journal line and a catalog update.
+    internal const uint WatchMask = ClosedAfterWrite |
                                     AttributesChanged |
                                     MovedFrom |
                                     MovedTo |
@@ -124,7 +128,7 @@ internal sealed partial class InotifyTreeWatcher
 
             notifications.Add( WatchNotification.Change( IncrementalEventKind.Upsert, path, null ) );
         }
-        else if ( (current.Mask & (Modified | AttributesChanged)) != 0 )
+        else if ( (current.Mask & (Modified | ClosedAfterWrite | AttributesChanged)) != 0 )
         {
             notifications.Add( WatchNotification.Change( IncrementalEventKind.Upsert, path, null ) );
         }

@@ -389,6 +389,7 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
 
         _disposed = true;
         _lifetime.Cancel( );
+        _incremental.CancelWork( );
         await BackgroundReindex.ConfigureAwait( false );
 
         await StopApplicationWatchingAsync( )

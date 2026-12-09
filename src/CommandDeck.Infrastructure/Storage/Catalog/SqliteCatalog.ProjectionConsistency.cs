@@ -52,19 +52,31 @@ public sealed partial class SqliteCatalog
         return command;
     }
 
+    // The check scans every catalog and search row and runs projection functions
+    // on each one, which takes minutes on a home-sized catalog; shutdown
+    // interrupts it.
     private static async ValueTask<ProjectionConsistency> ReadProjectionConsistencyAsync( SqliteConnection connection, CancellationToken cancellationToken )
     {
-        await using var command = CreateProjectionConsistencyCommand( connection );
+        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
 
-        await using var reader = await command
-            .ExecuteReaderAsync( cancellationToken )
-            .ConfigureAwait( false );
+        try
+        {
+            await using var command = CreateProjectionConsistencyCommand( connection );
 
-        await reader
-            .ReadAsync( cancellationToken )
-            .ConfigureAwait( false );
+            await using var reader = await command
+                .ExecuteReaderAsync( cancellationToken )
+                .ConfigureAwait( false );
 
-        return ReadProjectionConsistency( reader );
+            await reader
+                .ReadAsync( cancellationToken )
+                .ConfigureAwait( false );
+
+            return ReadProjectionConsistency( reader );
+        }
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            throw new OperationCanceledException( "The catalog consistency check was cancelled.", exception, cancellationToken );
+        }
     }
 
     private static ProjectionConsistency ReadProjectionConsistency( SqliteDataReader reader )

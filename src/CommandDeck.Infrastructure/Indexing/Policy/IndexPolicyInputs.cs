@@ -21,10 +21,21 @@ internal sealed class IndexPolicyInputs
     private readonly ConcurrentDictionary<string, CachedText> _files = new( StringComparer.Ordinal );
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _controlScopes = new( StringComparer.Ordinal );
     private readonly ConcurrentDictionary<string, PolicyInputStamp> _observed = new( StringComparer.Ordinal );
+
+    // The control files in ordinal order, so ControlScopes finds the ones at or
+    // below a changed path by a range lookup. A home-folder root registers tens of
+    // thousands, and every watcher event asks. Guarded by _observationLock.
+    private readonly SortedSet<string> _controlFileOrder = new( StringComparer.Ordinal );
     private readonly object _observationLock = new( );
     private long _revision;
+    private long _controlVersion;
 
     public long Revision => Interlocked.Read( ref _revision );
+
+    // Changes whenever a control file or one of its scopes is added or removed.
+    public long ControlVersion => Interlocked.Read( ref _controlVersion );
+
+    public int ObservedCount => _observed.Count;
 
     public IReadOnlySet<string> Markers( string directory )
     {
@@ -76,7 +87,10 @@ internal sealed class IndexPolicyInputs
                 .TryAdd( scope, 0 ) )
             {
                 Interlocked.Increment( ref _revision );
+                Interlocked.Increment( ref _controlVersion );
             }
+
+            _controlFileOrder.Add( path );
         }
     }
 
@@ -88,15 +102,17 @@ internal sealed class IndexPolicyInputs
             {
                 foreach ( var scope in entry.Value.Keys )
                 {
-                    if ( IsOutsideRegisteredRoots( roots, scope ) )
+                    if ( IsOutsideRegisteredRoots( roots, scope ) && entry.Value.TryRemove( scope, out _ ) )
                     {
-                        entry.Value.TryRemove( scope, out _ );
+                        Interlocked.Increment( ref _controlVersion );
                     }
                 }
 
                 if ( entry.Value.IsEmpty )
                 {
                     _controlScopes.TryRemove( entry.Key, out _ );
+                    _controlFileOrder.Remove( entry.Key );
+                    Interlocked.Increment( ref _controlVersion );
                     _observed.TryRemove( entry.Key, out _ );
                     _files.TryRemove( entry.Key, out _ );
                     Interlocked.Increment( ref _revision );
@@ -107,9 +123,41 @@ internal sealed class IndexPolicyInputs
 
     public string[] ControlFiles( ) => _controlScopes.Keys.ToArray( );
 
-    public IEnumerable<string> ControlScopes( string changedPath ) => _controlScopes
-        .Where( pair => pair.Key == changedPath || pair.Key.StartsWith( changedPath.TrimEnd( '/' ) + "/", StringComparison.Ordinal ) )
-        .SelectMany( static pair => pair.Value.Keys );
+    // The scopes of the control file at changedPath and of every control file below it.
+    public IEnumerable<string> ControlScopes( string changedPath )
+    {
+        var directory = changedPath.TrimEnd( '/' );
+        var prefix = directory + "/";
+        List<string> scopes = [];
+
+        lock ( _observationLock )
+        {
+            if ( !prefix.Equals( changedPath, StringComparison.Ordinal ) )
+            {
+                AddControlScopes( changedPath, scopes );
+            }
+
+            // '0' follows '/' in ordinal order, so the view holds every path that
+            // starts with the prefix, and at most one more: the bound itself.
+            foreach ( var path in _controlFileOrder.GetViewBetween( prefix, directory + "0" ) )
+            {
+                if ( path.StartsWith( prefix, StringComparison.Ordinal ) )
+                {
+                    AddControlScopes( path, scopes );
+                }
+            }
+        }
+
+        return scopes;
+    }
+
+    private void AddControlScopes( string path, List<string> scopes )
+    {
+        if ( _controlScopes.TryGetValue( path, out var registered ) )
+        {
+            scopes.AddRange( registered.Keys );
+        }
+    }
 
     public PolicyInputStamp[] Snapshot( out long revision )
     {

@@ -31,6 +31,7 @@ public sealed partial class IndexCoordinator
         if ( !_disposed )
         {
             _lifetime.Cancel( );
+            _incremental.CancelWork( );
         }
     }
 

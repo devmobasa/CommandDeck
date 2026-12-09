@@ -120,14 +120,44 @@ public sealed class PathPolicy
 
     public static bool TryMatch( string path, IEnumerable<string> patterns, out string matchedPattern )
     {
+        var raw = patterns as IReadOnlyList<string> ?? patterns.ToArray( );
+
+        return TryMatchPrepared( path, raw, PrepareGlobs( raw ), out matchedPattern );
+    }
+
+    // The form TryMatch compares each pattern in. Expanding '~' and '$' reads the
+    // environment and the file system, so a caller that matches the same
+    // patterns for every watcher event prepares them once.
+    public static string[] PrepareGlobs( IReadOnlyList<string> patterns )
+    {
+        var prepared = new string[patterns.Count];
+
+        for ( var index = 0; index < prepared.Length; index++ )
+        {
+            prepared[index] = NormalizeGlobPattern( patterns[index] );
+        }
+
+        return prepared;
+    }
+
+    // Matches as TryMatch does, with prepared[i] = PrepareGlobs( patterns )[i];
+    // the matched pattern is reported in its raw form.
+    public static bool TryMatchPrepared( string path, IReadOnlyList<string> patterns, string[] prepared, out string matchedPattern )
+    {
+        if ( prepared.Length == 0 )
+        {
+            matchedPattern = string.Empty;
+
+            return false;
+        }
+
         var normalized = Normalize( path );
 
-        foreach ( var rawPattern in patterns )
+        for ( var index = 0; index < prepared.Length; index++ )
         {
-            var pattern = NormalizeGlobPattern( rawPattern );
-            if ( MatchesPathOrFileName( normalized, pattern ) )
+            if ( MatchesPathOrFileName( normalized, prepared[index] ) )
             {
-                matchedPattern = rawPattern;
+                matchedPattern = patterns[index];
 
                 return true;
             }

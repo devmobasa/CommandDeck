@@ -355,6 +355,10 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             .ToArray( ), pending.Count <= MaximumWorkItems && distinct.Length <= MaximumWorkItems);
     }
 
+    // Shutdown cancels a running batch or reconciliation first, so the
+    // coordinator's other waits do not sit behind the catalog writer it holds.
+    public void CancelWork( ) => _lifetime.Cancel( );
+
     public async ValueTask DisposeAsync( )
     {
         lock ( _watcherLock )

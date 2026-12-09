@@ -189,7 +189,10 @@ public static partial class Program
         }
     }
 
-    private static async Task EventStormReconcilesOnlyAffectedRootWithinBatchBudgetAsync( )
+    // A burst above the batch limit is applied from the journal in bounded
+    // batches. Reconciling the root instead rescans every entry below it, which
+    // on a home-folder root takes minutes and lets the next burst start again.
+    private static async Task EventStormAppliesInBoundedBatchesWithoutRootRescanAsync( )
     {
         var temporary = SpecTemporaryFiles.PathFor( $"commanddeck-event-storm-{Guid.NewGuid( ):N}" );
         var stormRoot = Path.Combine( temporary, "storm" );
@@ -224,8 +227,10 @@ public static partial class Program
             }, TimeSpan.FromSeconds( 10 ) );
 
             var completed = await indexer.GetIncrementalStatusAsync( CancellationToken.None );
-            True( completed.MaximumObservedBatchCount <= 33 );
-            Equal( 1, completed.LastReconciledRootCount );
+            True( completed.MaximumObservedBatchCount <= 32 );
+            Equal( 0, completed.LastReconciledRootCount );
+            True( !completed.ReconciliationRequired );
+            Equal( 1, (await catalog.SearchAsync( QueryParser.Parse( "storm-100" ), 10, CancellationToken.None )).Count );
             Equal( 1, (await catalog.SearchAsync( QueryParser.Parse( "quiet-original" ), 10, CancellationToken.None )).Count );
         }
         finally

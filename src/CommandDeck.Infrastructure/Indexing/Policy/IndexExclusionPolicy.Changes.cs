@@ -6,6 +6,11 @@ internal sealed partial class IndexExclusionPolicy
 {
     private const string RepositoryExcludeSuffix = "/.git/info/exclude";
 
+    private readonly object _externalControlLock = new( );
+    private string[] _externalControlRoots = [];
+    private string[] _externalControlFiles = [];
+    private long _externalControlVersion = -1;
+
     public bool ShouldObserve( string path )
     {
         var root = FindRoot( path );
@@ -81,17 +86,44 @@ internal sealed partial class IndexExclusionPolicy
 
     public string[] ExternalControlDirectories( )
     {
-        var roots = GetCanonicalRoots( );
-        _inputs.PruneControlScopes( roots );
-
-        return _inputs
-            .ControlFiles( )
-            .Where( path => !roots.Any( root => IsWithin( path, root ) ) )
+        return ExternalControlFiles( )
             .Select( static path => ExistingParent( path ) )
             .Where( static path => path is not null )
             .Cast<string>( )
             .Distinct( StringComparer.Ordinal )
             .ToArray( );
+    }
+
+    // Pruning and filtering walk every registered control file, tens of thousands
+    // under a home-folder root, and every event batch asks. The result changes only
+    // when a control file, a scope, or a root does, so it is reused until then.
+    private string[] ExternalControlFiles( )
+    {
+        var roots = GetCanonicalRoots( );
+
+        lock ( _externalControlLock )
+        {
+            if ( _externalControlVersion == _inputs.ControlVersion && roots.SequenceEqual( _externalControlRoots, StringComparer.Ordinal ) )
+            {
+                return _externalControlFiles;
+            }
+
+            _inputs.PruneControlScopes( roots );
+
+            // Read before the files: a registration after this read changes the
+            // version again, so the next call computes the list again.
+            var version = _inputs.ControlVersion;
+
+            _externalControlFiles = _inputs
+                .ControlFiles( )
+                .Where( path => !roots.Any( root => IsWithin( path, root ) ) )
+                .ToArray( );
+
+            _externalControlVersion = version;
+            _externalControlRoots = roots;
+
+            return _externalControlFiles;
+        }
     }
 
     private IEnumerable<string> AffectedScopes( string scope )

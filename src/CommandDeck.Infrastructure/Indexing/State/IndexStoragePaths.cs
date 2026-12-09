@@ -9,6 +9,11 @@ internal sealed class IndexStoragePaths
     private const string RollbackJournalSuffix = "-journal";
     private const string IndexSidecarPrefix = ".index-";
 
+    // SQLite names its temporary files etilqs_*, creates them in SQLITE_TMPDIR
+    // (the service points it at the state folder), and unlinks them at once.
+    // Their create and delete events would otherwise reach the journal.
+    private const string SqliteTemporaryPrefix = "etilqs_";
+
     private readonly string[] _exactPaths;
     private readonly string[] _prefixes;
 
@@ -31,6 +36,11 @@ internal sealed class IndexStoragePaths
 
     public bool Contains( string path )
     {
+        if ( Path.GetFileName( path.AsSpan( ) ).StartsWith( SqliteTemporaryPrefix, StringComparison.Ordinal ) )
+        {
+            return true;
+        }
+
         foreach ( var exact in _exactPaths )
         {
             if ( string.Equals( path, exact, StringComparison.Ordinal ) )

@@ -29,8 +29,28 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        // Declared first so it is dropped after the interrupt is unregistered: a
+        // late interrupt cannot cut the cleanup short.
         await using var stage = new GenerationStage( connection, StagedPathItems, StagedPathSearchRows );
 
+        // A rescan of a large folder deletes and copies many rows in single
+        // statements; shutdown interrupts them instead of waiting them out.
+        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
+
+        try
+        {
+            return await ReplaceStagedPathsAsync( connection, changes, cancellationToken )
+                .ConfigureAwait( false );
+        }
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            throw new OperationCanceledException( "The catalog update was cancelled.", exception, cancellationToken );
+        }
+    }
+
+    private static async ValueTask<long> ReplaceStagedPathsAsync( SqliteConnection connection, IReadOnlyList<StagedPathChange> changes,
+        CancellationToken cancellationToken )
+    {
         await using ( var createStage = connection.CreateCommand( ) )
         {
             createStage.CommandText = "PRAGMA temp_store = FILE;\n" + CreateRowStageSql( StagedPathItems, StagedPathSearchRows, byChange: true );

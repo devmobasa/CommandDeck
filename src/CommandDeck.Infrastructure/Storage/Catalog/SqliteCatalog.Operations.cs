@@ -82,6 +82,7 @@ public sealed partial class SqliteCatalog
 
             var integrityErrorCount = 0;
 
+            using ( InterruptOnCancellation( connection, cancellationToken ) )
             await using ( var integrity = connection.CreateCommand( ) )
             {
                 integrity.CommandText = "PRAGMA integrity_check(100);";
@@ -125,6 +126,11 @@ public sealed partial class SqliteCatalog
                     .ConfigureAwait( false );
             }
         }
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            // Shutdown interrupted the check; that is not a finding about the database.
+            throw new OperationCanceledException( "The catalog integrity check was cancelled.", exception, cancellationToken );
+        }
         catch ( SqliteException exception )
         {
             succeeded = false;
@@ -149,17 +155,11 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using ( var optimize = connection.CreateCommand( ) )
-        {
-            optimize.CommandText = """
-                                   INSERT INTO catalog_fts(catalog_fts) VALUES('optimize');
-                                   PRAGMA optimize;
-                                   """;
-
-            await optimize
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-        }
+        await ExecuteInterruptibleAsync( connection, transaction: null, """
+                                                                        INSERT INTO catalog_fts(catalog_fts) VALUES('optimize');
+                                                                        PRAGMA optimize;
+                                                                        """, cancellationToken )
+            .ConfigureAwait( false );
 
         (var freePages, var totalPages) = await ReadPageCountsAsync( connection, cancellationToken )
             .ConfigureAwait( false );
@@ -168,14 +168,8 @@ public sealed partial class SqliteCatalog
 
         if ( freePages * 100 >= totalPages * VacuumFreePagePercent )
         {
-            await using ( var vacuum = connection.CreateCommand( ) )
-            {
-                vacuum.CommandText = "VACUUM;";
-
-                await vacuum
-                    .ExecuteNonQueryAsync( cancellationToken )
-                    .ConfigureAwait( false );
-            }
+            await ExecuteInterruptibleAsync( connection, transaction: null, "VACUUM;", cancellationToken )
+                .ConfigureAwait( false );
 
             // VACUUM writes the rewritten database through the WAL; the database
             // file shrinks and the WAL gives its space back only at a checkpoint.
@@ -194,6 +188,29 @@ public sealed partial class SqliteCatalog
         return MaintenanceResult( CatalogOperationNames.Optimize, succeeded: true, affectedItemCount: 0, bytesBefore,
             await RequiresReindexAsync( cancellationToken )
                 .ConfigureAwait( false ), [message] );
+    }
+
+    // Maintenance statements rewrite the search index or the whole database and
+    // can run for minutes on a large catalog; shutdown interrupts them.
+    private static async ValueTask ExecuteInterruptibleAsync( SqliteConnection connection, SqliteTransaction? transaction, string sql,
+        CancellationToken cancellationToken )
+    {
+        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
+
+        try
+        {
+            await using var command = connection.CreateCommand( );
+            command.Transaction = transaction;
+            command.CommandText = sql;
+
+            await command
+                .ExecuteNonQueryAsync( cancellationToken )
+                .ConfigureAwait( false );
+        }
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            throw new OperationCanceledException( "The catalog maintenance was cancelled.", exception, cancellationToken );
+        }
     }
 
     private static async ValueTask<(long Free, long Total)> ReadPageCountsAsync( SqliteConnection connection, CancellationToken cancellationToken )
@@ -241,7 +258,7 @@ public sealed partial class SqliteCatalog
             .BeginTransactionAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await ExecuteNonQueryAsync( connection, transaction, """
+        await ExecuteInterruptibleAsync( connection, transaction, """
                                                              DROP TABLE IF EXISTS temp.commanddeck_catalog_repair;
                                                              CREATE TEMP TABLE commanddeck_catalog_repair (
                                                                  stable_id TEXT PRIMARY KEY,
@@ -315,7 +332,9 @@ public sealed partial class SqliteCatalog
                 .ConfigureAwait( false ), System.Globalization.CultureInfo.InvariantCulture );
         }
 
-        await ExecuteNonQueryAsync( connection, transaction, """
+        ForgetPublishedDiagnostics( );
+
+        await ExecuteInterruptibleAsync( connection, transaction, """
                                                              DELETE FROM catalog_fts;
                                                              DELETE FROM catalog_items;
                                                              DELETE FROM index_exclusion_diagnostics;

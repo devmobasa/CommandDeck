@@ -16,6 +16,11 @@ ProtectSystem=strict
 # No PrivateTmp: Codex 0.157 and later links the unrestricted assistant's App
 # Server socket into /tmp, which the daemon must see to connect.
 ReadWritePaths=-%h/.config/commanddeck -%h/.local/state/commanddeck /tmp
+# SQLite spills large sorts (a full reindex, VACUUM) to temporary files. /tmp is
+# often RAM-backed, so keep them on disk next to the catalog. SQLite falls back
+# to /tmp when the folder does not exist. The indexer ignores these files
+# (etilqs_*), so a home-folder root does not watch its own spills.
+Environment=SQLITE_TMPDIR=%h/.local/state/commanddeck
 
 [Install]
 WantedBy=graphical-session.target

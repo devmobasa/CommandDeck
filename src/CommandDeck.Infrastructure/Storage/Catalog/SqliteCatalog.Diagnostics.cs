@@ -157,9 +157,22 @@ public sealed partial class SqliteCatalog
         };
     }
 
+    // The diagnostics this catalog last committed, or null once another write
+    // may have replaced them. Every incremental batch republishes them, and they
+    // rarely change; rewriting the same rows costs a write transaction per batch.
+    // The daemon owns catalog mutation, so no other process changes them meanwhile.
+    private IndexExclusionDiagnostic[]? _publishedDiagnostics;
+
     public async ValueTask ReplaceExclusionDiagnosticsAsync( IReadOnlyList<IndexExclusionDiagnostic> diagnostics, CancellationToken cancellationToken )
     {
         ArgumentNullException.ThrowIfNull( diagnostics );
+
+        if ( IsPublished( diagnostics ) )
+        {
+            return;
+        }
+
+        ForgetPublishedDiagnostics( );
 
         await InitializeAsync( cancellationToken )
             .ConfigureAwait( false );
@@ -177,6 +190,52 @@ public sealed partial class SqliteCatalog
         await transaction
             .CommitAsync( cancellationToken )
             .ConfigureAwait( false );
+
+        RememberPublishedDiagnostics( diagnostics );
+    }
+
+    private void ForgetPublishedDiagnostics( ) => Volatile.Write( ref _publishedDiagnostics, null );
+
+    // Copies the rows: the caller's list may be a live collection.
+    private void RememberPublishedDiagnostics( IReadOnlyList<IndexExclusionDiagnostic> diagnostics )
+    {
+        Volatile.Write( ref _publishedDiagnostics, diagnostics
+            .Select( static value => new IndexExclusionDiagnostic
+            {
+                Root = value.Root,
+                RelativePath = value.RelativePath,
+                Reason = value.Reason,
+                Rule = value.Rule
+            } )
+            .ToArray( ) );
+    }
+
+    private bool IsPublished( IReadOnlyList<IndexExclusionDiagnostic> diagnostics )
+    {
+        var published = Volatile.Read( ref _publishedDiagnostics );
+        if ( published is null || published.Length != diagnostics.Count )
+        {
+            return false;
+        }
+
+        for ( var index = 0; index < published.Length; index++ )
+        {
+            if ( !IsSameDiagnostic( published[index], diagnostics[index] ) )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // A null rule and an empty one are stored differently, so they differ here too.
+    private static bool IsSameDiagnostic( IndexExclusionDiagnostic left, IndexExclusionDiagnostic right )
+    {
+        return string.Equals( left.Root, right.Root, StringComparison.Ordinal ) &&
+               string.Equals( left.RelativePath, right.RelativePath, StringComparison.Ordinal ) &&
+               string.Equals( left.Reason, right.Reason, StringComparison.Ordinal ) &&
+               string.Equals( left.Rule, right.Rule, StringComparison.Ordinal );
     }
 
     private static async ValueTask ReplaceExclusionDiagnosticsAsync( SqliteConnection connection, SqliteTransaction transaction,

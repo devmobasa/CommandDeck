@@ -9,7 +9,6 @@ internal sealed partial class IncrementalIndexEngine
 
     private const string JournalWriteFailedReason = "event-journal-write-failed";
 
-    private const string EventStormReason = "event-storm";
     private const string WatcherOverflowReason = "watcher-overflow";
     private const int MinimumDebounceMilliseconds = 20;
     private const int MaximumDebounceMilliseconds = 500;
@@ -31,7 +30,9 @@ internal sealed partial class IncrementalIndexEngine
     {
         if ( kind != IncrementalEventKind.Overflow )
         {
-            var scopes = GetRuleChangeScopes( path, oldPath );
+            // A rule change in a repository names every folder below it; the
+            // outermost ones cover the rest, so only they are journaled and watched again.
+            var scopes = CollapseNestedScopes( GetRuleChangeScopes( path, oldPath ) );
             if ( scopes.Length > 0 )
             {
                 foreach ( var scope in scopes )
@@ -168,10 +169,16 @@ internal sealed partial class IncrementalIndexEngine
         }
     }
 
+    // A burst larger than the batch limit is applied in journal order, one
+    // bounded batch at a time: the journal holds every event durably, so nothing
+    // is lost, and the work stays proportional to the changes. Reconciling the
+    // whole root instead made a busy home folder rescan hundreds of thousands of
+    // entries, and the events that arrived meanwhile started the next rescan.
+    // Only a watcher overflow, which loses events, still needs reconciliation.
     internal PendingIndexBatch? CapturePendingBatch( )
     {
         var batchLimit = Math.Clamp( _options.IncrementalEventBatchLimit, MinimumBatchLimit, MaximumBatchLimit );
-        var pending = _journal.ReadPending( batchLimit + 1 );
+        var pending = _journal.ReadPending( batchLimit );
         _maximumObservedBatchCount = Math.Max( _maximumObservedBatchCount, pending.Count );
         bool mustReconcile;
 
@@ -185,11 +192,11 @@ internal sealed partial class IncrementalIndexEngine
             mustReconcile = _reconciliationRequired;
         }
 
-        if ( NeedsBatchReconciliation( batchLimit, pending ) )
+        if ( HasWatcherOverflow( pending ) )
         {
             if ( !mustReconcile )
             {
-                RequireReconciliation( GetBatchReconciliationReason( batchLimit ) );
+                RequireReconciliation( WatcherOverflowReason );
             }
 
             mustReconcile = true;
@@ -244,9 +251,7 @@ internal sealed partial class IncrementalIndexEngine
 
         try
         {
-            var applied = await _applyPaths( paths
-                    .Select( static value => new IncrementalPathRequest( value.Key, value.Value ) )
-                    .ToArray( ), cancellationToken )
+            var applied = await _applyPaths( CollapseCoveredPaths( paths ), cancellationToken )
                 .ConfigureAwait( false );
 
             if ( !applied )
@@ -256,7 +261,7 @@ internal sealed partial class IncrementalIndexEngine
                 return;
             }
 
-            SavePolicyState( );
+            // The applied batch already saved the policy state under the catalog gate.
             _journal.AdvanceCheckpoint( pending[^1].Sequence, ContentExtractor.ExtractorVersion );
 
             lock ( _statusLock )
@@ -289,9 +294,62 @@ internal sealed partial class IncrementalIndexEngine
         return oldPath is not null && !oldAccepted;
     }
 
-    private bool NeedsBatchReconciliation( int batchLimit, IReadOnlyList<IncrementalJournalEvent> pending )
+    private static bool HasWatcherOverflow( IReadOnlyList<IncrementalJournalEvent> pending )
     {
-        return _journal.PendingCount > batchLimit || pending.Any( static value => value.Kind == IncrementalEventKind.Overflow );
+        return pending.Any( static value => value.Kind == IncrementalEventKind.Overflow );
+    }
+
+    // A path below another path of the batch that removes its descendants needs
+    // no request of its own: that change rescans or removes the whole subtree. A
+    // rule change registers every directory of a repository as a scope, so one
+    // edit otherwise rescans each nested folder once per ancestor scope.
+    internal static IncrementalPathRequest[] CollapseCoveredPaths( IReadOnlyDictionary<string, bool> paths )
+    {
+        HashSet<string> subtrees = paths
+            .Where( static value => value.Value )
+            .Select( static value => Path.TrimEndingDirectorySeparator( value.Key ) )
+            .ToHashSet( StringComparer.Ordinal );
+
+        return paths
+            .Where( value => !HasCoveringAncestor( value.Key, subtrees ) )
+            .Select( static value => new IncrementalPathRequest( value.Key, value.Value ) )
+            .ToArray( );
+    }
+
+    internal static string[] CollapseNestedScopes( string[] scopes )
+    {
+        if ( scopes.Length < 2 )
+        {
+            return scopes;
+        }
+
+        HashSet<string> subtrees = scopes
+            .Select( static scope => Path.TrimEndingDirectorySeparator( scope ) )
+            .ToHashSet( StringComparer.Ordinal );
+
+        return scopes
+            .Where( scope => !HasCoveringAncestor( scope, subtrees ) )
+            .ToArray( );
+    }
+
+    private static bool HasCoveringAncestor( string path, HashSet<string> subtrees )
+    {
+        if ( subtrees.Count == 0 )
+        {
+            return false;
+        }
+
+        for ( var parent = Path.GetDirectoryName( Path.TrimEndingDirectorySeparator( path ) );
+              !string.IsNullOrEmpty( parent );
+              parent = Path.GetDirectoryName( parent ) )
+        {
+            if ( subtrees.Contains( parent ) )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private string[] GetRuleChangeScopes( string path, string? oldPath )
@@ -311,15 +369,5 @@ internal sealed partial class IncrementalIndexEngine
     private int GetMaximumLatencyMilliseconds( int debounceMilliseconds )
     {
         return Math.Clamp( _options.IncrementalMaximumLatencyMilliseconds, debounceMilliseconds, MaximumEventLatencyMilliseconds );
-    }
-
-    private string GetBatchReconciliationReason( int batchLimit )
-    {
-        if ( _journal.PendingCount > batchLimit )
-        {
-            return EventStormReason;
-        }
-
-        return WatcherOverflowReason;
     }
 }

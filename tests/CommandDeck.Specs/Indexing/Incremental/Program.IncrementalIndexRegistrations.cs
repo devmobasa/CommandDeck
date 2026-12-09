@@ -93,13 +93,75 @@ public static partial class Program
         await RunAsync( "scoped rescans stream without holding the subtree in memory", ScopedRescansStreamWithoutHoldingTheSubtreeAsync );
         await RunAsync( "staged rescans keep the search rowid link and search inclusion", StagedRescansKeepTheSearchLinkAndInclusionAsync );
         await RunAsync( "staged path batches publish as one transaction in change order", StagedPathBatchesPublishAsOneTransactionAsync );
-        await RunAsync( "event storm reconciles only the affected root within a batch budget", EventStormReconcilesOnlyAffectedRootWithinBatchBudgetAsync );
+        await RunAsync( "event storm applies in bounded batches without rescanning its root", EventStormAppliesInBoundedBatchesWithoutRootRescanAsync );
+
+        Run( "a batch drops paths that a subtree change of the same batch covers", ( ) =>
+        {
+            Dictionary<string, bool> paths = new( StringComparer.Ordinal )
+            {
+                ["/r/repo"] = true,
+                ["/r/repo/src"] = true,
+                ["/r/repo/src/a.cs"] = false,
+                ["/r/repository/b.cs"] = false,
+                ["/r/other/c.cs"] = false,
+                ["/r/gone/"] = true,
+                ["/r/gone/d.cs"] = false
+            };
+
+            var kept = IncrementalIndexEngine
+                .CollapseCoveredPaths( paths )
+                .Select( static request => (request.Path, request.RemoveDescendants) )
+                .Order( )
+                .ToArray( );
+
+            Equal( "/r/gone/:True|/r/other/c.cs:False|/r/repo:True|/r/repository/b.cs:False",
+                string.Join( '|', kept.Select( static value => $"{value.Path}:{value.RemoveDescendants}" ) ) );
+        } );
+
+        Run( "a rule change journals only its outermost scopes", ( ) =>
+        {
+            Equal( "/r/other|/r/repo|/r/repository",
+                string.Join( '|', IncrementalIndexEngine
+                    .CollapseNestedScopes( ["/r/repo", "/r/repo/src", "/r/repo/src/deep", "/r/repository", "/r/other"] )
+                    .Order( StringComparer.Ordinal ) ) );
+        } );
+
+        Run( "rule change scopes find control files at and below a path by prefix", ( ) =>
+        {
+            IndexPolicyInputs inputs = new( );
+            inputs.RegisterControlFile( "/r/repo/.gitignore", "/r/repo" );
+            inputs.RegisterControlFile( "/r/repo/.git/info/exclude", "/r/repo" );
+            inputs.RegisterControlFile( "/r/repo/.git/info/exclude", "/r/repo/src" );
+            inputs.RegisterControlFile( "/r/repo/src/.gitignore", "/r/repo/src" );
+            inputs.RegisterControlFile( "/r/repo-two/.gitignore", "/r/repo-two" );
+            inputs.RegisterControlFile( "/r/repo0/.gitignore", "/r/repo0" );
+            inputs.RegisterControlFile( "/r/repo.git", "/r/elsewhere" );
+
+            string Scopes( string path ) => string.Join( '|', inputs
+                .ControlScopes( path )
+                .Distinct( StringComparer.Ordinal )
+                .Order( StringComparer.Ordinal ) );
+
+            Equal( "/r/repo|/r/repo/src", Scopes( "/r/repo" ) );
+            Equal( "/r/repo|/r/repo/src", Scopes( "/r/repo/" ) );
+            Equal( "/r/repo|/r/repo/src", Scopes( "/r/repo/.git" ) );
+            Equal( "/r/repo", Scopes( "/r/repo/.gitignore" ) );
+            Equal( "/r/repo/src", Scopes( "/r/repo/src" ) );
+            Equal( "/r/elsewhere", Scopes( "/r/repo.git" ) );
+            Equal( "", Scopes( "/r/repo/docs" ) );
+            Equal( "/r/elsewhere|/r/repo|/r/repo-two|/r/repo/src|/r/repo0", Scopes( "/" ) );
+
+            inputs.PruneControlScopes( ["/r/repo-two"] );
+            Equal( "", Scopes( "/r/repo" ) );
+            Equal( "/r/repo-two", Scopes( "/r" ) );
+        } );
         await RunAsync( "watcher overflow survives restart and reconciles only its root", WatcherOverflowSurvivesRestartAndReconcilesOnlyItsRootAsync );
         await RunAsync( "scheduled maintenance is due once and persists its result", ScheduledMaintenanceIsDueOnceAndPersistsItsResultAsync );
         await RunAsync( "incremental index applies create update rename atomic save and delete", IncrementalIndexAppliesFileLifecycleAsync );
         await RunAsync( "incremental journal replays an unapplied event after restart", IncrementalJournalReplaysAfterRestartAsync );
 
         Run( "incremental journal commits an event burst with a bounded number of flushes", IncrementalJournalGroupCommitsBursts );
+        Run( "incremental journal compacts only once half of it is applied", IncrementalJournalCompactsOnlyOnceHalfIsApplied );
         Run( "incremental journal window survives a crash and reconciles after a reboot", IncrementalJournalWindowRecoversAfterCrashOrReboot );
 
         await RunAsync( "incremental engine flushes the journal once per debounce window", IncrementalEngineFlushesOncePerDebounceWindowAsync );

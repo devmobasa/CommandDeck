@@ -29,6 +29,24 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        // Removing a large directory's descendants is one statement; shutdown
+        // interrupts it instead of waiting it out.
+        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
+
+        try
+        {
+            await ApplyPathChangesAsync( connection, changes, cancellationToken )
+                .ConfigureAwait( false );
+        }
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            throw new OperationCanceledException( "The catalog update was cancelled.", exception, cancellationToken );
+        }
+    }
+
+    private static async ValueTask ApplyPathChangesAsync( SqliteConnection connection, IReadOnlyList<IndexedPathChange> changes,
+        CancellationToken cancellationToken )
+    {
         await using var transaction = ( SqliteTransaction ) await connection
             .BeginTransactionAsync( cancellationToken )
             .ConfigureAwait( false );

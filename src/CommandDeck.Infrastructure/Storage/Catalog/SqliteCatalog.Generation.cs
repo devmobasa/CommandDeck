@@ -28,7 +28,39 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var stage = new GenerationStage( connection );
+        // Declared first so it is dropped after the interrupt is unregistered: a
+        // late interrupt cannot cut the cleanup short.
+        await using ( var stage = new GenerationStage( connection ) )
+
+        // Publishing a home-sized generation deletes and copies every row in
+        // single statements; shutdown interrupts them instead of waiting them out.
+        using ( InterruptOnCancellation( connection, cancellationToken ) )
+        {
+            try
+            {
+                await PublishGenerationAsync( connection, items, diagnostics, workItems, progress, cancellationToken )
+                    .ConfigureAwait( false );
+            }
+            catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+            {
+                throw new OperationCanceledException( "The catalog generation was cancelled.", exception, cancellationToken );
+            }
+        }
+
+        await InvalidateFileHandlersAsync( )
+            .ConfigureAwait( false );
+
+        // The generation is published; cancelling the cleanup would report a
+        // failure for it.
+        await TruncateWriteAheadLogAsync( connection, CancellationToken.None )
+            .ConfigureAwait( false );
+    }
+
+    private async ValueTask PublishGenerationAsync( SqliteConnection connection, IAsyncEnumerable<IndexedItem> items,
+        Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics, Func<IReadOnlyList<IndexWorkItem>> workItems, IProgress<IndexProgress>? progress,
+        CancellationToken cancellationToken )
+    {
+        ForgetPublishedDiagnostics( );
 
         await using ( var createStage = connection.CreateCommand( ) )
         {
@@ -117,13 +149,8 @@ public sealed partial class SqliteCatalog
             .CommitAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await InvalidateFileHandlersAsync( )
-            .ConfigureAwait( false );
-
-        // The generation is published; cancelling the cleanup would report a
-        // failure for it.
-        await TruncateWriteAheadLogAsync( connection, CancellationToken.None )
-            .ConfigureAwait( false );
+        // The next incremental batch republishes the same diagnostics.
+        RememberPublishedDiagnostics( diagnosticSnapshot );
     }
 
     // A published generation rewrites every catalog and search row, so the WAL

@@ -17,6 +17,7 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     private readonly object _writeLock = new( );
     private IndexExclusionPolicy? _savedPolicy;
     private long _savedRevision;
+    private bool _savedIncomplete;
 
     public bool TryRestoreCurrent( IndexExclusionPolicy policy )
     {
@@ -83,8 +84,34 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 return;
             }
 
-            var inputs = policy.SnapshotInputs( out var revision );
-            WriteSnapshot( policy.ConfigurationFingerprint, inputs );
+            // Startup never restores an incomplete snapshot; it reconciles. Once
+            // one is on disk for this policy, rewriting it repeats a large write
+            // and disk flush after every event batch and records nothing new.
+            if ( IsIncompleteAlreadySaved( policy ) )
+            {
+                _savedRevision = policy.InputRevision;
+
+                return;
+            }
+
+            // Startup reads no record of an incomplete snapshot, so one over the
+            // limit is written as its marker alone, without copying the inputs.
+            long revision;
+            PolicyInputStamp[] inputs;
+
+            if ( policy.InputCount > MaximumInputs )
+            {
+                revision = policy.InputRevision;
+                inputs = [];
+                WriteSnapshot( IncompleteFingerprint, inputs );
+                _savedIncomplete = true;
+            }
+            else
+            {
+                inputs = policy.SnapshotInputs( out revision );
+                WriteSnapshot( policy.ConfigurationFingerprint, inputs );
+                _savedIncomplete = inputs.Length > MaximumInputs;
+            }
 
             // Record only the captured revision after durable publication. Inputs
             // observed during the write remain dirty for the next event batch.
@@ -151,6 +178,11 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     private static bool IsInvalidInputRecord( List<PolicyInputStamp> inputs, string[] fields )
     {
         return fields.Length < 3 || fields[0] is not (DirectoryRecordKind or FileRecordKind) || inputs.Count >= MaximumInputs;
+    }
+
+    private bool IsIncompleteAlreadySaved( IndexExclusionPolicy policy )
+    {
+        return _savedIncomplete && ReferenceEquals( _savedPolicy, policy ) && policy.InputCount > MaximumInputs;
     }
 
     private bool IsAlreadySaved( IndexExclusionPolicy policy )

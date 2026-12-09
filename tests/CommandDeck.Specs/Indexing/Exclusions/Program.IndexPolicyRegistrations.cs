@@ -57,6 +57,11 @@ public static partial class Program
         await RunAsync( "full reindex does not queue a second background reconciliation", FullReindexDoesNotQueueBackgroundReconciliationAsync );
         await RunAsync( "dispose while reconciliation waits for the index lock completes", DisposeWhileReconciliationWaitsForTheIndexLockAsync );
         await RunAsync( "ancestor repository ignore changes are watched outside the configured root", AncestorIgnoreChangesAreWatchedOutsideTheIndexRootAsync );
+        await RunAsync( "missing ignore files inside a root are not registered and still apply once created",
+            MissingIgnoreFilesInsideTheRootAreNotRegisteredAsync );
+        await RunAsync( "a symlinked root does not register missing ignore files", SymlinkedRootDoesNotRegisterMissingIgnoreFilesAsync );
+        await RunAsync( "unchanged exclusion diagnostics are not rewritten", UnchangedExclusionDiagnosticsAreNotRewrittenAsync );
+        Run( "SQLite temporary files are treated as index storage", SqliteTemporaryFilesAreStorage );
         await RunAsync( "repository ignore patterns agree with Git wildmatch semantics", RepositoryIgnorePatternsAgreeWithGitAsync );
 
         await RunAsync( "nested repository ignores tracked files and explicit overrides are consistent",

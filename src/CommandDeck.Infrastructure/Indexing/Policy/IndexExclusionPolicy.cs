@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,11 @@ internal sealed partial class IndexExclusionPolicy
     private readonly RepositoryIgnorePolicy _repository;
     private readonly CanonicalPathBoundary?[]? _rootBoundaries;
     private readonly ExcludedFolderRules _folders;
+
+    // A root's include and exclude globs, prepared once: every watcher event
+    // matches them against each ancestor of its path. Root options are not
+    // changed after construction; a changed count prepares the list again.
+    private readonly ConditionalWeakTable<List<string>, string[]> _preparedGlobs = new( );
 
     // Indexing caches each root's boundary and revalidates it on every use;
     // on-demand previews resolve roots afresh.
@@ -45,6 +51,9 @@ internal sealed partial class IndexExclusionPolicy
 
     public ExcludedFolderRules Folders => _folders;
     public long InputRevision => _inputs.Revision;
+    public int InputCount => _inputs.ObservedCount;
+
+    internal string[] ControlFiles( ) => _inputs.ControlFiles( );
     public PolicyInputStamp[] SnapshotInputs( out long revision ) => _inputs.Snapshot( out revision );
 
     public bool RestoreInputsIfCurrent( IReadOnlyList<PolicyInputStamp> inputs, CancellationToken cancellationToken = default ) =>
@@ -204,7 +213,7 @@ internal sealed partial class IndexExclusionPolicy
             }
         }
 
-        return options.RespectGitIgnore ? _repository.Match( path, directory ) : null;
+        return options.RespectGitIgnore ? _repository.Match( path, directory, boundary ) : null;
     }
 
     private IndexExclusion? MatchGeneratedDirectory( CanonicalPathBoundary boundary, string path, bool directory )
@@ -228,16 +237,26 @@ internal sealed partial class IndexExclusionPolicy
         return null;
     }
 
-    private static bool TryMatchRootPatterns( CanonicalPathBoundary boundary, string path, IEnumerable<string> patterns, out string matched )
+    private bool TryMatchRootPatterns( CanonicalPathBoundary boundary, string path, List<string> patterns, out string matched )
     {
+        // Most roots have no globs; every watcher event would walk its ancestors for nothing.
+        if ( patterns.Count == 0 )
+        {
+            matched = string.Empty;
+
+            return false;
+        }
+
+        var prepared = PreparedGlobs( patterns );
+
         for ( string? current = path; current is not null && boundary.Contains( current ); current = Path.GetDirectoryName( current ) )
         {
-            if ( PathPolicy.TryMatch( current, patterns, out matched ) )
+            if ( PathPolicy.TryMatchPrepared( current, patterns, prepared, out matched ) )
             {
                 return true;
             }
 
-            if ( PathPolicy.TryMatch( boundary.GetRelativePath( current ), patterns, out matched ) )
+            if ( PathPolicy.TryMatchPrepared( boundary.GetRelativePath( current ), patterns, prepared, out matched ) )
             {
                 return true;
             }
@@ -246,6 +265,20 @@ internal sealed partial class IndexExclusionPolicy
         matched = string.Empty;
 
         return false;
+    }
+
+    private string[] PreparedGlobs( List<string> patterns )
+    {
+        var prepared = _preparedGlobs.GetValue( patterns, static value => PathPolicy.PrepareGlobs( value ) );
+        if ( prepared.Length == patterns.Count )
+        {
+            return prepared;
+        }
+
+        prepared = PathPolicy.PrepareGlobs( patterns );
+        _preparedGlobs.AddOrUpdate( patterns, prepared );
+
+        return prepared;
     }
 
     private static bool CouldIncludeDescendant( CanonicalPathBoundary boundary, string directory, List<string> patterns )
@@ -295,7 +328,7 @@ internal sealed partial class IndexExclusionPolicy
                    .Any( static segment => segment.Length > 1 && segment[0] == '.' && segment != ".." );
     }
 
-    private static bool IsIncludedByRootPatterns( CanonicalPathBoundary boundary, IndexRootOptions options, string path, bool directory )
+    private bool IsIncludedByRootPatterns( CanonicalPathBoundary boundary, IndexRootOptions options, string path, bool directory )
     {
         return TryMatchRootPatterns( boundary, path, options.IncludeGlobs, out _ ) ||
                directory && CouldIncludeDescendant( boundary, path, options.IncludeGlobs );

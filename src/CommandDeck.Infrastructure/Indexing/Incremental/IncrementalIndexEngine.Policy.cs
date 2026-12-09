@@ -195,7 +195,7 @@ internal sealed partial class IncrementalIndexEngine
 
     private string[] GetAffectedRoots( string? reason, IReadOnlyList<IncrementalJournalEvent> snapshot )
     {
-        if ( reason is EventStormReason or WatcherOverflowReason )
+        if ( reason is WatcherOverflowReason )
         {
             return snapshot
                 .SelectMany( static entry => entry.OldPath is null ? new[] { entry.Path } : [entry.Path, entry.OldPath] )

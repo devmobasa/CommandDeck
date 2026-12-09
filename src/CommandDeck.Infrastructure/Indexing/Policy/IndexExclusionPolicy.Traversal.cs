@@ -41,7 +41,8 @@ internal sealed partial class IndexExclusionPolicy
         {
             foreach ( var ancestor in RepositoryIgnorePolicy.Ancestors( root, includeLeaf: true ) )
             {
-                ignore = _repository.EnterDirectory( repository, ancestor, markers: null, out repository );
+                ignore = _repository.EnterDirectory( repository, ancestor, markers: null, out repository,
+                    RepositoryIgnorePolicy.IsAboveRoot( ancestor, boundary ) );
 
                 if ( ignore is not null )
                 {
@@ -186,7 +187,7 @@ internal sealed partial class IndexExclusionPolicy
             }
             else
             {
-                ignore = _repository.MatchFile( policy.Repository, path );
+                ignore = _repository.MatchFile( policy.Repository, path, parent.Boundary );
             }
         }
 
@@ -225,12 +226,19 @@ internal sealed partial class IndexExclusionPolicy
         return null;
     }
 
-    private static bool TryMatchLeafPatterns( CanonicalPathBoundary boundary, string path, List<string> patterns, out string matched )
+    private bool TryMatchLeafPatterns( CanonicalPathBoundary boundary, string path, List<string> patterns, out string matched )
     {
         matched = string.Empty;
 
-        return patterns.Count > 0 &&
-               (PathPolicy.TryMatch( path, patterns, out matched ) || PathPolicy.TryMatch( boundary.GetRelativePath( path ), patterns, out matched ));
+        if ( patterns.Count == 0 )
+        {
+            return false;
+        }
+
+        var prepared = PreparedGlobs( patterns );
+
+        return PathPolicy.TryMatchPrepared( path, patterns, prepared, out matched ) ||
+               PathPolicy.TryMatchPrepared( boundary.GetRelativePath( path ), patterns, prepared, out matched );
     }
 
     private static bool ShouldEnterRepository( IndexRootOptions options, IndexExclusion? rootExclusion, bool included )
@@ -253,7 +261,7 @@ internal sealed partial class IndexExclusionPolicy
         return !options.IncludeHidden && name.Length > 1 && name[0] == '.';
     }
 
-    private static bool IsIncludedByLeafPatterns( AuthorizedDirectory parent, string path, IndexRootOptions options, AuthorizedDirectoryPolicy policy )
+    private bool IsIncludedByLeafPatterns( AuthorizedDirectory parent, string path, IndexRootOptions options, AuthorizedDirectoryPolicy policy )
     {
         return policy.IncludedByGlob || TryMatchLeafPatterns( parent.Boundary, path, options.IncludeGlobs, out _ );
     }
@@ -273,7 +281,7 @@ internal sealed partial class IndexExclusionPolicy
         return generated is null && ignore is null && options.RespectGitIgnore;
     }
 
-    private static IndexExclusion? GetRootGlobExclusion( CanonicalPathBoundary boundary, IndexRootOptions options, string root )
+    private IndexExclusion? GetRootGlobExclusion( CanonicalPathBoundary boundary, IndexRootOptions options, string root )
     {
         if ( TryMatchRootPatterns( boundary, root, options.ExcludeGlobs, out var excludedBy ) )
         {

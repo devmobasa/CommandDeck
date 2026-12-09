@@ -110,6 +110,47 @@ public static partial class Program
         }
     }
 
+    // Only the ignore files that exist inside a root are control files; a missing
+    // one created later still applies, from its watcher event.
+    private static async Task MissingIgnoreFilesInsideTheRootAreNotRegisteredAsync( )
+    {
+        var sandbox = CreateIncrementalSpecRoot( );
+        var root = Path.Combine( sandbox, "repository" );
+        var deep = Path.Combine( root, "a", "b", "c" );
+        Directory.CreateDirectory( deep );
+        var options = DeveloperIndexOptions( Path.Combine( sandbox, "catalog.db" ), root );
+
+        try
+        {
+            Equal( 0, (await RunIgnoreGitAsync( root, ["init", "--quiet"], null )).ExitCode );
+            await File.WriteAllTextAsync( Path.Combine( root, "a", RepositoryFileNames.GitIgnoreFileName ), "*.log\n" );
+            await File.WriteAllTextAsync( Path.Combine( deep, "deep.txt" ), "missing ignore marker" );
+
+            IndexExclusionPolicy policy = new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+            True( policy.ShouldObserve( Path.Combine( deep, "deep.txt" ) ) );
+            var ignoreFiles = policy
+                .ControlFiles( )
+                .Where( static path => path.EndsWith( "/" + RepositoryFileNames.GitIgnoreFileName, StringComparison.Ordinal ) )
+                .ToArray( );
+
+            var insideRoot = ignoreFiles.Single( path => path.StartsWith( root + "/", StringComparison.Ordinal ) );
+            Equal( Path.Combine( root, "a", RepositoryFileNames.GitIgnoreFileName ), insideRoot );
+
+            await using SqliteCatalog catalog = new( options.Storage );
+            await using IndexCoordinator indexer = new( catalog, catalog, options );
+            await indexer.ReindexAsync( null, CancellationToken.None );
+            Equal( 1, (await SearchAsync( catalog, "missing ignore marker" )).Count );
+
+            await File.WriteAllTextAsync( Path.Combine( root, "a", "b", RepositoryFileNames.GitIgnoreFileName ), "c/\n" );
+
+            True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "missing ignore marker" )).Count == 0, TimeSpan.FromSeconds( 3 ) ) );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+    }
+
     private static IndexCoordinator ExclusionRestartCoordinator( SqliteCatalog catalog, TrackingSearchCatalog? tracked, CommandDeckOptions options )
     {
         if ( tracked is null )
