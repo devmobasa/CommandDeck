@@ -23,6 +23,7 @@ public enum ExclusionBase
     CacheHome,
     DataHome,
     ConfigHome,
+    StateHome,
     CodexHome,
     ClaudeHome
 }
@@ -185,6 +186,7 @@ public static class BuiltInExclusions
             ExclusionBase.CacheHome => AbsoluteOr( XdgEnvironmentNames.CacheHome, Path.Join( home, ".cache" ) ),
             ExclusionBase.DataHome => AbsoluteOr( XdgEnvironmentNames.DataHome, Path.Join( home, ".local", "share" ) ),
             ExclusionBase.ConfigHome => AbsoluteOr( XdgEnvironmentNames.ConfigHome, Path.Join( home, ".config" ) ),
+            ExclusionBase.StateHome => AbsoluteOr( XdgEnvironmentNames.StateHome, Path.Join( home, ".local", "state" ) ),
             ExclusionBase.CodexHome => AbsoluteOr( EnvironmentVariableNames.CodexHome, Path.Join( home, ".codex" ) ),
             ExclusionBase.ClaudeHome => AbsoluteOr( EnvironmentVariableNames.ClaudeConfigDirectory, Path.Join( home, ".claude" ) ),
             _ => home

@@ -128,10 +128,18 @@ internal sealed partial class InotifyTreeWatcher
 
             notifications.Add( WatchNotification.Change( IncrementalEventKind.Upsert, path, null ) );
         }
-        else if ( (current.Mask & (Modified | ClosedAfterWrite | AttributesChanged)) != 0 )
+        else if ( (current.Mask & (Modified | ClosedAfterWrite | AttributesChanged)) != 0 && ReportsWrite( directory, current.Name ) )
         {
             notifications.Add( WatchNotification.Change( IncrementalEventKind.Upsert, path, null ) );
         }
+    }
+
+    // A log or recording rewritten under a home-folder root would otherwise cost a
+    // journal line and a catalog update per write. Rule and marker files still
+    // report, because their text decides what is indexed.
+    private bool ReportsWrite( bool directory, string name )
+    {
+        return directory || !_namesOnly || IndexPolicyInputs.IsMarkerName( name );
     }
 
     private void HandleRename( RawEvent from, RawEvent to, List<WatchNotification> notifications )

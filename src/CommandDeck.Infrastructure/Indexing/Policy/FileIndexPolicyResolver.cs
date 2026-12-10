@@ -12,6 +12,15 @@ public readonly record struct FileIndexPolicy(
 
 public static class FileIndexPolicyResolver
 {
+    // A root that searches no file's content indexes what a name and a path give;
+    // writes and attribute changes to a file leave its entry as it is.
+    public static bool IndexesNamesOnly( IndexRootOptions root )
+    {
+        ArgumentNullException.ThrowIfNull( root );
+
+        return !root.IncludeContentInSearch && root.FileTypePolicies is not { Count: > 0 };
+    }
+
     private const string RootDefaultReason = "root-default";
     private const string FileTypeOverrideReason = "file-type-override";
 

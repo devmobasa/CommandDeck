@@ -24,6 +24,9 @@ internal static class BuiltInExclusionCatalog
     [
         Folder( Ids.Cache, Categories.Caches, ExclusionBase.CacheHome, "", "Application caches" ),
         Folder( Ids.Trash, Categories.Caches, ExclusionBase.DataHome, "Trash", "Deleted files" ),
+
+        // Logs, history and session state apps rewrite all the time.
+        Folder( Ids.StateHome, Categories.Caches, ExclusionBase.StateHome, "", "Application state, logs and history" ),
         new( Ids.TransientFiles, Categories.Caches, ExclusionBase.Home, "",
             "SQLite -wal, -shm and -journal files beside their database, LevelDB files, .pid files and Vim swap files", true )
         {
@@ -54,6 +57,10 @@ internal static class BuiltInExclusionCatalog
         {
             Also = [Variable( Variables.NpmCache, "_cacache" )]
         },
+        Folder( Ids.NpmLogs, Categories.Caches, ExclusionBase.Home, ".npm/_logs", "npm debug logs" ) with
+        {
+            Also = [Variable( Variables.NpmCache, "_logs" )]
+        },
         Folder( Ids.BunCache, Categories.Caches, ExclusionBase.Home, ".bun/install/cache", "Bun download cache" ),
         Folder( Ids.YarnCache, Categories.Caches, ExclusionBase.Home, ".yarn/berry/cache", "Yarn download cache" ),
         Folder( Ids.GradleCaches, Categories.Caches, ExclusionBase.Home, ".gradle/caches", "Gradle build cache" ) with
@@ -80,7 +87,9 @@ internal static class BuiltInExclusionCatalog
             Also =
             [
                 ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/depotcache" ),
-                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/shadercache" )
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/shadercache" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/config/htmlcache" ),
+                ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/logs" )
             ]
         }
     ];
@@ -188,6 +197,10 @@ internal static class BuiltInExclusionCatalog
         {
             Kind = BuiltInExclusionKind.NamedFolder,
             Names = [".claude", "worktrees"]
+        },
+        new( Ids.GeminiData, Categories.Agents, ExclusionBase.Home, ".gemini", "Gemini CLI and Antigravity sessions, history and state", true )
+        {
+            Keep = ["settings.json", "GEMINI.md", "commands", "extensions"]
         }
     ];
 
@@ -253,7 +266,8 @@ internal static class BuiltInExclusionCatalog
                 ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/steamapps/common/Proton - Experimental" )
             ]
         },
-        Folder( Ids.Steam, Categories.Applications, ExclusionBase.DataHome, "Steam", "Steam library", on: false )
+        Folder( Ids.Steam, Categories.Applications, ExclusionBase.DataHome, "Steam", "Steam library", on: false ),
+        Folder( Ids.SuperwhisperRecordings, Categories.Applications, ExclusionBase.DataHome, "superwhisper/recordings", "Superwhisper dictation recordings" )
     ];
 
     private static BuiltInExclusion Folder( string id, string category, ExclusionBase root, string relativePath, string description, bool on = true ) =>

@@ -15,7 +15,8 @@ public static partial class Program
             "cache/a.txt", "cache/keep.txt", "sub/cache/a.txt", "filecache", "abc", "abc.txt", "1.txt",
             "A.txt", "é.txt", "sub/é.txt", "a/b.c", "a/x/b1.c", "a/x/y/b2.h", "a/x/y/b22.h",
             "space file.txt", "trailing.txt ", "#literal.txt", "!literal.txt", "file?.txt",
-            "logs/a.log", "logs/keep.log", "logs/nested/keep.log", "literal[.txt", "line\nbreak.txt"
+            "logs/a.log", "logs/keep.log", "logs/nested/keep.log", "literal[.txt", "line\nbreak.txt",
+            "sub/abc.txt", "abcd", "sub/abcd/x.txt", "x.é", "sub/x.é"
         ];
 
         string[] ruleSets =
@@ -27,7 +28,8 @@ public static partial class Program
             "trailing.txt   ", "\\#literal.txt\n\\!literal.txt", "file\\?.txt", "literal[[]*.txt",
             "invalid[", "abc\\", "**", "**/", "/**/root.txt", "sub/**.txt", "a/***b.c",
             "a/***/b*.c", "[[:space:]]*", "**/*break.txt", "[[:punct:]]*.txt",
-            "a/**\n!a/x/\n!a/x/y/\n!a/x/y/b2.h"
+            "a/**\n!a/x/\n!a/x/y/\n!a/x/y/b2.h", "*.txt", "/*.log", "*.é", "abc*", "/abc*", "sub/abc.txt", "sub/é.txt",
+            "abcd/", "*.log\n!sub/keep.log", "*", "*/", "*c.txt", "ab*/"
         ];
 
         try

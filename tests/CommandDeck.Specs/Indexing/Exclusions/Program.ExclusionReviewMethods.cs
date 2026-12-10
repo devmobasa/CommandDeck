@@ -120,9 +120,15 @@ public static partial class Program
 
                 True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "ordinaryedit marker" )).Count == 0, TimeSpan.FromSeconds( 3 ) ) );
 
+                // A rewrite this soon after the last one waits; the stale marker
+                // stands in for it until then.
                 await WaitForPolicyBatchAsync( indexer );
-                True( File.GetLastWriteTimeUtc( state ) != sentinel );
+                True( File.GetLastWriteTimeUtc( state ) != sentinel || File.Exists( state + "-stale" ) );
             }
+
+            // Stopping writes what the throttle deferred.
+            True( !File.Exists( state + "-stale" ) );
+            True( File.GetLastWriteTimeUtc( state ) != sentinel );
 
             // Loading a current snapshot must also avoid rewriting it on ordinary edits.
             File.SetLastWriteTimeUtc( state, sentinel );

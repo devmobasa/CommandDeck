@@ -16,6 +16,9 @@ internal sealed class IndexPolicyInputs
     private const string UnreadableFingerprint = "unreadable";
     private const string UnreadableRuleReason = "rule-file-unreadable";
 
+    // Most folders hold no marker; they share one fingerprint string.
+    internal static readonly string EmptyMarkerFingerprint = Hash( "" );
+
     internal const int MaximumRuleBytes = ByteUnits.BytesPerMebibyte;
     private readonly ConcurrentDictionary<string, CachedMarkers> _directories = new( StringComparer.Ordinal );
     private readonly ConcurrentDictionary<string, CachedText> _files = new( StringComparer.Ordinal );
@@ -151,6 +154,20 @@ internal sealed class IndexPolicyInputs
         return scopes;
     }
 
+    // A folder's stat version and marker names let startup trust its record
+    // after one status call instead of listing the folder again.
+    private PolicyInputStamp WithSavedState( PolicyInputStamp stamp )
+    {
+        var scopes = _controlScopes.TryGetValue( stamp.Path, out var registered ) ? registered.Keys.ToArray( ) : [];
+        if ( stamp.Directory && _directories.TryGetValue( stamp.Path, out var cached ) &&
+             string.Equals( cached.Fingerprint, stamp.Fingerprint, StringComparison.Ordinal ) && cached.Version.Exists )
+        {
+            return stamp with { Scopes = scopes, Version = cached.Version, MarkerNames = cached.Names.Order( StringComparer.Ordinal ).ToArray( ) };
+        }
+
+        return stamp with { Scopes = scopes };
+    }
+
     private void AddControlScopes( string path, List<string> scopes )
     {
         if ( _controlScopes.TryGetValue( path, out var registered ) )
@@ -166,7 +183,7 @@ internal sealed class IndexPolicyInputs
             revision = _revision;
 
             return _observed
-                .Values.Select( stamp => stamp with { Scopes = _controlScopes.TryGetValue( stamp.Path, out var scopes ) ? scopes.Keys.ToArray( ) : [] } )
+                .Values.Select( stamp => WithSavedState( stamp ) )
                 .ToArray( );
         }
     }
@@ -271,7 +288,8 @@ internal sealed class IndexPolicyInputs
         return names;
     }
 
-    private static string MarkerFingerprint( IReadOnlySet<string> names ) => Hash( string.Join( '\0', names.Order( StringComparer.Ordinal ) ) );
+    private static string MarkerFingerprint( IReadOnlyCollection<string> names ) =>
+        names.Count == 0 ? EmptyMarkerFingerprint : Hash( string.Join( '\0', names.Order( StringComparer.Ordinal ) ) );
 
     private static PolicyText ReadBoundedText( string path )
     {
@@ -347,6 +365,17 @@ internal sealed class IndexPolicyInputs
     private static string ReadCurrentFingerprint( PolicyInputStamp stamp, Dictionary<string, CachedMarkers> markers, Dictionary<string, CachedText> texts )
     {
         var version = LinuxMountIdentity.GetVersion( stamp.Path );
+
+        // An unchanged folder status means no entry was added, removed or renamed,
+        // so the saved marker names are still its names.
+        if ( stamp is { Directory: true, Version: { } saved, MarkerNames: { } savedNames } && version.Exists && version == saved )
+        {
+            CachedMarkers restored = new( version, savedNames.ToHashSet( StringComparer.Ordinal ), MarkerFingerprint( savedNames ) );
+            markers[stamp.Path] = restored;
+
+            return restored.Fingerprint;
+        }
+
         if ( stamp.Directory )
         {
             var names = ReadMarkers( stamp.Path );
@@ -386,4 +415,8 @@ internal sealed record PolicyText( string Text, string Fingerprint, string? Erro
 internal sealed record PolicyInputStamp( string Path, bool Directory, string Fingerprint )
 {
     public string[] Scopes { get; init; } = [];
+
+    // A folder's status and marker names when it was last listed.
+    public LinuxPathVersion? Version { get; init; }
+    public string[]? MarkerNames { get; init; }
 }

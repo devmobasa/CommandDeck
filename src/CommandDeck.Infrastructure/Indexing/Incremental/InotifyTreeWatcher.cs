@@ -28,6 +28,7 @@ internal sealed partial class InotifyTreeWatcher
     private readonly IndexExclusionPolicy _policy;
     private readonly CanonicalPathBoundary _boundary;
     private readonly IndexRootOptions _options;
+    private readonly bool _namesOnly;
     private readonly IReadOnlySet<string> _nestedRoots;
     private readonly IDirectoryWatchSink _sink;
     private readonly object _gate = new( );
@@ -43,6 +44,7 @@ internal sealed partial class InotifyTreeWatcher
         _policy = policy;
         _boundary = boundary;
         _options = options;
+        _namesOnly = FileIndexPolicyResolver.IndexesNamesOnly( options );
         _nestedRoots = nestedRoots;
         _sink = sink;
         RootPath = rootPath;

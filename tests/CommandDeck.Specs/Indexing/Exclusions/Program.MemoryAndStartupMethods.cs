@@ -1,0 +1,122 @@
+namespace CommandDeck.Specs;
+
+public static partial class Program
+{
+    // A folder whose status is unchanged restores from its saved marker names; a
+    // marker added while stopped changes the folder's status and is noticed.
+    private static async Task PolicySnapshotRestoresFoldersByStatusAsync( )
+    {
+        var sandbox = CreateIncrementalSpecRoot( );
+        var root = Path.Combine( sandbox, "root" );
+        var project = Path.Combine( root, "project" );
+        Directory.CreateDirectory( Path.Combine( project, "src" ) );
+        await File.WriteAllTextAsync( Path.Combine( project, "src", "a.txt" ), "a" );
+        var options = DeveloperIndexOptions( Path.Combine( sandbox, "catalog.db" ), root );
+        var state = options.Storage.DatabasePath + ".index-policy";
+
+        try
+        {
+            IndexExclusionPolicy policy = new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+            True( policy.ShouldObserve( Path.Combine( project, "src", "a.txt" ) ) );
+            IndexPolicyStateStore store = new( options.Storage.DatabasePath );
+            store.Write( policy );
+
+            True( File.ReadLines( state ).Any( static line => line.StartsWith( "D|", StringComparison.Ordinal ) ) );
+            True( new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
+
+            await File.WriteAllTextAsync( Path.Combine( project, "package.json" ), "{}" );
+            True( !new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+
+        IndexExclusionPolicy Fresh( ) => new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+    }
+
+    // A rewrite soon after the last one is deferred behind a durable marker that
+    // makes the next start reconcile; a flush writes the snapshot and drops it.
+    private static void PolicySnapshotRewritesAreThrottledBehindAStaleMarker( )
+    {
+        var sandbox = CreateIncrementalSpecRoot( );
+        var root = Path.Combine( sandbox, "root" );
+        Directory.CreateDirectory( Path.Combine( root, "first" ) );
+        var options = DeveloperIndexOptions( Path.Combine( sandbox, "catalog.db" ), root );
+        var stale = options.Storage.DatabasePath + ".index-policy-stale";
+
+        try
+        {
+            IndexExclusionPolicy policy = new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+            True( policy.ShouldObserve( Path.Combine( root, "first" ) ) );
+            IndexPolicyStateStore store = new( options.Storage.DatabasePath );
+            store.Write( policy );
+            True( !File.Exists( stale ) );
+
+            Directory.CreateDirectory( Path.Combine( root, "second", "deeper" ) );
+            True( policy.ShouldObserve( Path.Combine( root, "second", "deeper" ) ) );
+            store.Write( policy );
+
+            True( File.Exists( stale ) );
+            True( !new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
+
+            store.Flush( policy );
+            True( !File.Exists( stale ) );
+            True( new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+
+        IndexExclusionPolicy Fresh( ) => new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+    }
+
+    private static void ChurningHomeFoldersAreExcludedByDefault( )
+    {
+        var home = "/home/someone";
+
+        Equal( Base( "XDG_STATE_HOME", "/home/someone/.local/state" ), Resolve( BuiltInExclusionIds.StateHome ) );
+        Equal( "/home/someone/.npm/_logs", Resolve( BuiltInExclusionIds.NpmLogs ) );
+        Equal( "/home/someone/.gemini", Resolve( BuiltInExclusionIds.GeminiData ) );
+        var data = Base( "XDG_DATA_HOME", "/home/someone/.local/share" );
+        Equal( data + "/superwhisper/recordings", Resolve( BuiltInExclusionIds.SuperwhisperRecordings ) );
+        True( BuiltInExclusions
+            .ResolveAll( BuiltInExclusions.Find( BuiltInExclusionIds.SteamCaches )!, home )
+            .Contains( data + "/Steam/config/htmlcache" ) );
+
+        foreach ( var id in new[] { BuiltInExclusionIds.StateHome, BuiltInExclusionIds.NpmLogs, BuiltInExclusionIds.GeminiData,
+                     BuiltInExclusionIds.SuperwhisperRecordings } )
+        {
+            True( BuiltInExclusions.Find( id )!.EnabledByDefault );
+        }
+
+        string? Resolve( string id ) => BuiltInExclusions.Resolve( BuiltInExclusions.Find( id )!, home );
+
+        // The spec runner points the XDG folders at its own sandbox.
+        static string Base( string variable, string fallback ) =>
+            Environment.GetEnvironmentVariable( variable ) is { Length: > 0 } value && Path.IsPathFullyQualified( value ) ? value : fallback;
+    }
+
+    // Plain names and simple stars match without a regex, the same way Git does.
+    private static void GitIgnoreLiteralRulesMatchLikeGit( )
+    {
+        var exact = GitIgnorePattern.Parse( "bin", 1 )!;
+        True( exact.Matches( "bin", directory: true ) );
+        True( exact.Matches( "src/bin", directory: true ) );
+        True( !exact.Matches( "binary", directory: false ) );
+
+        var suffix = GitIgnorePattern.Parse( "*.log", 1 )!;
+        True( suffix.Matches( "logs/a.log", directory: false ) );
+        True( suffix.Matches( ".log", directory: false ) );
+        True( !suffix.Matches( "a.log.txt", directory: false ) );
+
+        var anchored = GitIgnorePattern.Parse( "/*.log", 1 )!;
+        True( anchored.Matches( "a.log", directory: false ) );
+        True( !anchored.Matches( "sub/a.log", directory: false ) );
+
+        var prefix = GitIgnorePattern.Parse( "build*/", 1 )!;
+        True( prefix.Matches( "buildout", directory: true ) );
+        True( !prefix.Matches( "buildout", directory: false ) );
+    }
+}

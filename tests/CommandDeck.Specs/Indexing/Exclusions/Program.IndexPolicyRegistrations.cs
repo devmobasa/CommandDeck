@@ -62,6 +62,10 @@ public static partial class Program
         await RunAsync( "a symlinked root does not register missing ignore files", SymlinkedRootDoesNotRegisterMissingIgnoreFilesAsync );
         await RunAsync( "unchanged exclusion diagnostics are not rewritten", UnchangedExclusionDiagnosticsAreNotRewrittenAsync );
         Run( "SQLite temporary files are treated as index storage", SqliteTemporaryFilesAreStorage );
+        await RunAsync( "policy snapshots restore folders by their status", PolicySnapshotRestoresFoldersByStatusAsync );
+        Run( "policy snapshot rewrites are throttled behind a stale marker", PolicySnapshotRewritesAreThrottledBehindAStaleMarker );
+        Run( "churning home folders are excluded by default", ChurningHomeFoldersAreExcludedByDefault );
+        Run( "plain ignore rules match without a regex like Git", GitIgnoreLiteralRulesMatchLikeGit );
         await RunAsync( "repository ignore patterns agree with Git wildmatch semantics", RepositoryIgnorePatternsAgreeWithGitAsync );
 
         await RunAsync( "nested repository ignores tracked files and explicit overrides are consistent",

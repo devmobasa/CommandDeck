@@ -185,6 +185,7 @@ public static partial class Program
         await RunAsync( "the watch limit leaves a visible unwatched subtree without an overflow reconcile", WatchLimitLeavesAVisibleUnwatchedSubtreeAsync );
 
         Run( "inotify events keep the watched tree in step with moves and new directories", InotifyEventsKeepTheWatchedTreeInStep );
+        Run( "a root that indexes names only ignores file writes", NamesOnlyRootsIgnoreFileWrites );
 
         await RunAsync( "new and moved directories are watched by the traversal policy", NewAndMovedDirectoriesAreWatchedByPolicyAsync );
         await RunAsync( "extractor version changes reconcile the durable catalog state", ExtractorVersionChangeReconcilesAsync );

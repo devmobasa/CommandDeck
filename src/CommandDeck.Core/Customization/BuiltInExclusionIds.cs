@@ -25,6 +25,8 @@ public static class BuiltInExclusionIds
     public const string MiseDownloads = "mise-downloads";
     public const string GhcupCache = "ghcup-cache";
     public const string SteamCaches = "steam-caches";
+    public const string StateHome = "xdg-state";
+    public const string NpmLogs = "npm-logs";
 
     public const string CargoRegistry = "cargo-registry";
     public const string CargoGit = "cargo-git";
@@ -68,6 +70,7 @@ public static class BuiltInExclusionIds
     public const string CodexData = "codex-data";
     public const string ClaudeData = "claude-data";
     public const string ClaudeWorktrees = "claude-worktrees";
+    public const string GeminiData = "gemini-data";
 
     public const string PodmanLayers = "podman-layers";
     public const string PodmanVolumes = "podman-volumes";
@@ -84,4 +87,5 @@ public static class BuiltInExclusionIds
     public const string Flatpak = "flatpak";
     public const string SteamRuntimes = "steam-runtimes";
     public const string Steam = "steam";
+    public const string SuperwhisperRecordings = "superwhisper-recordings";
 }

@@ -204,7 +204,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
 
     private void CompleteScan( long? checkpoint )
     {
-        _policyState.Write( _exclusions );
+        _policyState.Write( _exclusions, force: true );
         PolicyReconciliationRequired = false;
         RefreshPolicyWatchers( );
 
@@ -384,6 +384,20 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             catch ( OperationCanceledException )
             {
                 // Normal shutdown.
+            }
+        }
+
+        // The worker has stopped; write what a throttled save left behind, so a
+        // clean stop does not cost a reconcile at the next start.
+        if ( !PolicyReconciliationRequired )
+        {
+            try
+            {
+                _policyState.Flush( _exclusions );
+            }
+            catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
+            {
+                // The stale marker stays, and the next start reconciles.
             }
         }
 

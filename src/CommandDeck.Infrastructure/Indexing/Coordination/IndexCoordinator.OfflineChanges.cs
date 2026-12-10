@@ -84,6 +84,8 @@ public sealed partial class IndexCoordinator
 
             ReportDiagnostic( $"event=index.offline_changes.complete roots={roots.Length} changed={changed} " +
                               $"duration_ms={( long ) elapsed.Elapsed.TotalMilliseconds}" );
+
+            ReturnStartupMemory( );
         }
         catch ( OperationCanceledException ) when ( cancellationToken.IsCancellationRequested )
         {
@@ -112,13 +114,17 @@ public sealed partial class IndexCoordinator
         var indexed = await LoadIndexedFileStatesAsync( canonicalRoot, cancellationToken )
             .ConfigureAwait( false );
 
+        // The watcher does not report writes in a root that indexes names only, so
+        // the stored size and time can be older than the file; its entry is not.
+        var namesOnly = IndexesNamesOnly( root );
+
         HashSet<string> visited = new( StringComparer.Ordinal );
         List<IndexedPathChange> changes = [];
         long changed = 0;
 
         foreach ( var path in _files.EnumerateDirectoryFiles( root, cancellationToken ) )
         {
-            if ( MatchesIndexedDiskState( indexed, path ) )
+            if ( namesOnly ? indexed.ContainsKey( path ) : MatchesIndexedDiskState( indexed, path ) )
             {
                 visited.Add( path );
 
@@ -228,6 +234,22 @@ public sealed partial class IndexCoordinator
     private static bool IsVisitedOrPresent( HashSet<string> visited, string path )
     {
         return visited.Contains( path ) || File.Exists( path ) || Directory.Exists( path );
+    }
+
+    // The pass loads the stored state of every indexed file, about a hundred
+    // bytes each, and drops it at the end. The collector keeps the freed heap for
+    // reuse, which a daemon that has finished starting never needs; one
+    // compacting collection gives it back to the system.
+    private static void ReturnStartupMemory( )
+    {
+        GC.Collect( GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true );
+    }
+
+    private bool IndexesNamesOnly( string root )
+    {
+        return _options.Indexing.Roots.Any( options =>
+            string.Equals( Path.TrimEndingDirectorySeparator( PathExpansion.Expand( options.Path ) ), Path.TrimEndingDirectorySeparator( root ),
+                StringComparison.Ordinal ) && FileIndexPolicyResolver.IndexesNamesOnly( options ) );
     }
 
     private string[] GetOfflineReconciliationRoots( )

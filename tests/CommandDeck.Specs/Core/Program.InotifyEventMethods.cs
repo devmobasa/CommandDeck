@@ -83,6 +83,51 @@ public static partial class Program
         }
     }
 
+    // A root that indexes names only ignores writes and attribute changes to an
+    // ordinary file; folders, rule files and content roots still report them.
+    private static void NamesOnlyRootsIgnoreFileWrites( )
+    {
+        if ( !OperatingSystem.IsLinux( ) )
+        {
+            return;
+        }
+
+        const uint closedAfterWrite = 0x08;
+        const uint attributesChanged = 0x04;
+        var sandbox = CreateIncrementalSpecRoot( );
+        var root = Path.Combine( sandbox, "root" );
+        Directory.CreateDirectory( Path.Combine( root, "sub" ) );
+
+        try
+        {
+            Equal( $"Upsert {root}/.gitignore; Upsert {root}/sub", Run( includeContent: false ) );
+            Equal( $"Upsert {root}/log.txt; Upsert {root}/log.txt; Upsert {root}/.gitignore; Upsert {root}/sub",
+                Run( includeContent: true ) );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+
+        string Run( bool includeContent )
+        {
+            IndexRootOptions options = new( ) { Path = root, IncludeContentInSearch = includeContent };
+            IndexExclusionPolicy policy = new( new IndexingOptions { Roots = [options] }, new PrivacyOptions( ) );
+            True( CanonicalPathBoundary.TryCreate( root, out var boundary ) );
+            RecordingWatchSink sink = new( );
+            ScriptedInotifySystem system = new( );
+            InotifyTreeWatcher watcher = new( system, policy, boundary!, options, root, new HashSet<string>( ), sink );
+            True( watcher.Start( ) );
+            watcher.WatchTree( CancellationToken.None );
+            var watch = system.WatchOf( root );
+
+            watcher.ProcessEvents( InotifyEvents( (watch, closedAfterWrite, 0u, "log.txt"), (watch, attributesChanged, 0u, "log.txt"),
+                (watch, closedAfterWrite, 0u, ".gitignore"), (watch, attributesChanged | InotifyIsDirectory, 0u, "sub") ) );
+
+            return string.Join( "; ", sink.Take( ) );
+        }
+    }
+
     private static byte[] InotifyEvents( params (int Watch, uint Mask, uint Cookie, string Name)[] events )
     {
         List<byte> buffer = [];
