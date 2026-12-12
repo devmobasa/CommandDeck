@@ -6,6 +6,7 @@ namespace CommandDeck;
 internal sealed class SqliteAiPreferenceStore(
     Func<CancellationToken, ValueTask> initialize,
     Func<CancellationToken, ValueTask<SqliteConnection>> open,
+    Func<CancellationToken, ValueTask<SqliteConnection>> settingsWrite,
     TimeProvider timeProvider ) : IAiPreferenceStore
 {
     private const int MaximumIdentifierCharacters = 64;
@@ -79,7 +80,7 @@ internal sealed class SqliteAiPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );
@@ -178,7 +179,7 @@ internal sealed class SqliteAiPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );
@@ -204,7 +205,7 @@ internal sealed class SqliteAiPreferenceStore(
     {
         AiContractValidator.ValidateIdentifier( templateId, MaximumIdentifierCharacters, "templateId" );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );

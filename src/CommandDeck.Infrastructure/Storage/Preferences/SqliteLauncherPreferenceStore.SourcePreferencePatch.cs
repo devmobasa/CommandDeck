@@ -46,7 +46,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
 
         EnsureHomeAvailable( sources );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );

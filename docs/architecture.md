@@ -118,9 +118,123 @@ Catalog schema versions 20 and 21 link item rows to FTS rowids and persist title
 and metadata search inclusion. Applied migrations keep their existing version
 numbers. Initialization rejects a newer ledger before changing journal mode or
 creating bootstrap tables. Projection repair preserves excluded fields, stale
-path paging uses the path index, and maintenance vacuums only when at least a
-quarter of the database pages are free. Activation checkpoints do not wait for
-active readers; no enlarged activation cache is configured.
+path paging uses the path index, and explicit optimization vacuums only when
+at least a quarter of the database pages are free. Scheduled optimization uses
+a bounded FTS merge. Activation checkpoints do not wait for active readers.
+
+Schema version 26 groups existing catalog rows by source and kind once.
+Triggers update the counts in the same transaction as inserts, deletes and
+changes to either field. Status, inspection and source discovery read those
+counts. Full publication and purge temporarily remove the delete trigger
+inside the writer transaction to let SQLite clear each index in bulk.
+A rollback restores both the counts and the trigger. Keep a database backup
+before upgrading if an older binary will need to read the catalog.
+
+Schema version 27 rebuilds the item table and its indexes in one transaction.
+SQLite allocates local rowids for storage. The unique, non-null text stable ID
+still identifies an item in preferences, history, aliases and search. FTS
+rowids are preserved. The case-insensitive ID index covers applications only,
+and the extractor index omits the duplicate path string. A one-digit JSON
+number encodes the exact five root-default policy entries. Bits 1, 2 and 4
+represent title, path plus metadata, and content plus configuration. Custom
+rules and other provenance retain their full JSON. Reads expand the code
+before returning policy details. The upgrade needs temporary space for the
+new table, indexes and WAL. A failed copy rolls back with its ledger entry.
+
+On Linux the background indexer halves its write budget when the ten-second
+pressure average reaches 5% for I/O or 1% for memory. The OS continues to
+manage swap and filesystem discard. Active catalog searches also reduce the
+rate. Independent journal work shares an estimated page budget and an 8 MB
+allowance for estimated extraction and staging. A single directory move or
+rename stays atomic even when it exceeds that budget. Background directory
+scans temporarily allow a 32 MiB cache for the file-backed TEMP database.
+The stage closes its private TEMP database before returning the connection
+to the pool. Reusing the free pages of a previous full scan can force SQLite
+to journal those pages again on each staged insert.
+
+The private staging tables group incoming background items into deferred
+transactions with a 4 MB payload estimate and a secondary 2,048-item limit.
+A single larger item stays intact. Only TEMP changes during these transactions.
+The durable journal owns the change until publication succeeds. Restart
+discards any incomplete stage and replays its events. The admission estimate
+also includes the bytes of bodies and configuration keys being retired.
+
+Path updates use the unique stable ID index to resolve duplicates during
+enumeration. A full scan builds this temporary index in one sort after the
+last batch. This avoids journaling scattered index pages in every batch.
+Duplicate IDs abort the scan before the catalog writer is acquired.
+
+The daemon uses SQLite WAL snapshots for versioning. The final transaction
+applies only the staged paths. Its commit record switches item pages, grouped
+counts and the entire FTS index, including BM25 statistics, together. A stable
+ID can keep its catalog rowid while taking a new FTS rowid. Deletions use the
+recorded FTS link. No global rowid cutoff or shared index of hidden postings
+is needed. The publishing handle temporarily allows a 48 MiB page cache.
+The ceiling rises to 96 MiB at an estimate of 40 MB and to 192 MiB at
+110 MB to reduce WAL checksum rewrites after cache spills. Full scans
+estimated at 160 MB or more may use up to 352 MiB when the runtime reports
+at least 16 GiB available and the pressure check is clear. The publisher
+restores the old limit and releases the cache when publication finishes.
+
+On 64-bit Linux, catalog connections select a private wrapper of SQLite's
+unix VFS. It delegates the existing locking, sync and shared-memory methods.
+The wrapper meters synchronous write requests for staging, incremental
+publication, full scans, scheduled FTS merges and checkpoints. A 4 MB burst
+and 26 MB/s refill limit each catalog's
+short bursts. Scattered small writes are charged at least 4 KiB because a WAL
+checksum rewrite can dirty a whole page. This limits requests issued to the
+filesystem. Linux process and device counters can still differ. The sustained
+budget is reserved outside the writer transaction. The final atomic commit
+can hold SQLite's writer lock longer while its physical writes are paced.
+WAL readers continue to see the previous version until commit.
+
+Automatic scans and requested full rebuilds share the recovery budget.
+They publish the staged rows in one transaction. The idle maintenance worker
+merges FTS segments in bounded steps. After commit the publisher reserves
+the copy cost, runs a passive checkpoint and attempts a nonblocking WAL
+truncation only when the copy finished. Cancellation after commit leaves
+the checkpoint to the retry worker.
+
+During publication the first overlapping bookmark, alias, hidden item or
+history mutation opens a private SQLite database beside the catalog.
+It copies the six personalization tables and attaches the published catalog
+read-only. Search, Home and subsequent edits use that snapshot. SQLite
+commits each foreground operation with FULL synchronization. Triggers
+record the affected keys. Once the catalog writer releases its lock, the
+daemon copies the final values for those keys back in one transaction,
+including on rollback of an index update. Changes to launcher settings,
+quicklinks, AI preferences and agent preferences wait asynchronously for
+this handoff before opening the catalog writer. Cancellation stops a queued
+change. A failed merge wakes waiting requests with an error and preserves
+the durable edits for retry on the next publication or restart.
+
+The catalog stores a random recovery token before allowing concurrent
+edits. The merge replaces it in the same commit, so a restart can recover
+an acknowledged edit once even if the process died before file cleanup.
+The index excludes the entire `.index-` family. For backup, stop the daemon
+and keep the database, WAL and adjacent `.index-personalization-*` files
+together. Preserve the basename and private permissions. After an abrupt
+stop, reopen with this version to finish recovery before using a backup
+tool that copies only the catalog.
+
+Catalog connections replace automatic foreground checkpoints with a commit
+hook that wakes a background worker. It inspects the WAL after the commit,
+checks the normal 1,000-frame threshold and coalesces retries. A separate
+reader protects the publication until the checkpoint budget is available.
+When another reader pins WAL pages or cancellation follows commit, the worker
+retries with a delay of up to four seconds. Startup checks for outstanding
+frames too. Admission defers a subsequent background publication if unresolved
+frames plus the estimate exceed 64 MB. A single larger change can proceed once
+earlier work clears. This estimate does not cap an individual transaction or
+unrelated foreground writes. The latest remaining frame count is independent
+of cumulative attempts. An empty event queue alone does not imply a clean WAL.
+
+Bulk removals and insert-only batches aggregate count changes by source and
+kind under the writer lock. The transaction temporarily drops the relevant
+count trigger. For both operations it also rebuilds the partial quicklink alias
+index. Its JSON expression can otherwise cause SQLite to journal file rows
+a second time. Rollback restores the indexes, triggers, counts and rows
+together.
 
 Directory and overflow rescans stream into file-backed staging before one atomic
 publication. Mixed file/directory batches publish together, including FTS rowid
@@ -128,8 +242,7 @@ links and search inclusion. Traversal caches directory policy while revalidating
 the path before content reads and after them. Changed ignore files refresh the
 rules and recheck previously entered ancestors. Native timestamps remain Unix
 milliseconds without a calendar-range conversion. The journal group-commits
-pending events; a
-durable open-window marker forces reconciliation after a reboot could have lost
+pending events. A durable open-window marker forces reconciliation after a reboot could have lost
 unflushed events. Offline metadata comparisons remain size plus modification
 time, and a failing root no longer abandons the remaining roots.
 
@@ -145,6 +258,16 @@ until events or shutdown. Only directories admitted by traversal policy consume
 tree watches. Nested roots are watched once; watch-limit failures preserve the
 indexed snapshot and report remediation. Resume and reindex rebuild the watcher
 set from current root identities, including roots that appeared later.
+Resume journals events while rewalking healthy roots to cover directories
+moved in during a pause. It rechecks external policy inputs after registering
+their watchers and clears the durable pause per successfully covered root.
+External rule watchers track directory identity. A failed instance retires
+before its affected scopes are rescanned. A late error from a retired
+watcher cannot remove its replacement. Newly armed watchers recheck the
+observed rule fingerprints after both normal indexing and resume.
+A retargeted root still requires a shared generation rebuild.
+A sorted range lookup limits policy pruning to the
+changed subtrees and shared control files registered by those subtrees.
 
 Folder edits commit preferences, coverage revocation, and a durable reindex flag
 in one transaction. A background worker coalesces edits into a full scan.

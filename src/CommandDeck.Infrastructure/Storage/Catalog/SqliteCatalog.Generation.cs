@@ -16,8 +16,12 @@ public sealed partial class SqliteCatalog
         IProgress<IndexProgress>? progress, CancellationToken cancellationToken ) =>
         ReplaceGenerationAsync( items, diagnostics, static ( ) => [], progress, cancellationToken );
 
-    public async ValueTask ReplaceGenerationAsync( IAsyncEnumerable<IndexedItem> items, Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics,
-        Func<IReadOnlyList<IndexWorkItem>> workItems, IProgress<IndexProgress>? progress, CancellationToken cancellationToken )
+    public ValueTask ReplaceGenerationAsync( IAsyncEnumerable<IndexedItem> items, Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics,
+        Func<IReadOnlyList<IndexWorkItem>> workItems, IProgress<IndexProgress>? progress, CancellationToken cancellationToken ) =>
+        ReplaceGenerationAsync( items, diagnostics, workItems, progress, background: false, cancellationToken );
+
+    internal async ValueTask ReplaceGenerationAsync( IAsyncEnumerable<IndexedItem> items, Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics,
+        Func<IReadOnlyList<IndexWorkItem>> workItems, IProgress<IndexProgress>? progress, bool background, CancellationToken cancellationToken )
     {
         ArgumentNullException.ThrowIfNull( diagnostics );
         ArgumentNullException.ThrowIfNull( workItems );
@@ -28,37 +32,90 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        // Declared first so it is dropped after the interrupt is unregistered: a
-        // late interrupt cannot cut the cleanup short.
-        await using ( var stage = new GenerationStage( connection ) )
-
-        // Publishing a home-sized generation deletes and copies every row in
-        // single statements; shutdown interrupts them instead of waiting them out.
-        using ( InterruptOnCancellation( connection, cancellationToken ) )
+        var started = Environment.TickCount64;
+        var charged = _writeWindow.Charged;
+        var paced = WriteBudget.Waited + _writeWindow.Waited;
+        PathDelta budget = new( WriteBudget, recovery: true, _writeWindow );
+        await using var stage = new GenerationStage( connection );
+        using var settings = connection.CreateCommand( );
+        var cache = ReadSetting( settings, "PRAGMA main.cache_size;" );
+        var pageSize = ReadSetting( settings, "PRAGMA main.page_size;" );
+        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
+        try
         {
+            stage.ReserveDirectoryCache( );
+            var count = await StageGenerationAsync( connection, items, budget, progress, cancellationToken ).ConfigureAwait( false );
+            var stageBytes = TemporaryBytes( settings );
+            var staged = _writeWindow.Charged - charged;
+            var staging = Environment.TickCount64 - started;
+            var estimate = Math.Max( stageBytes, count * 1024 );
+            await budget.PaceAsync( estimate + budget.UnchargedStageBytes, cancellationToken ).ConfigureAwait( false );
+            var diagnosticSnapshot = diagnostics( );
+            var workSnapshot = workItems( );
+            Interlocked.Increment( ref _publishing );
             try
             {
-                await PublishGenerationAsync( connection, items, diagnostics, workItems, progress, cancellationToken )
+                ReservePublicationCache( settings, estimate, generation: true );
+                await BeginPublicationAsync( connection, cancellationToken ).ConfigureAwait( false );
+                var before = CacheWrites( connection );
+                var spills = CacheSpills( connection );
+                var publishing = Environment.TickCount64;
+                charged = _writeWindow.Charged;
+                try
+                {
+                    await CommitGenerationAsync( connection, diagnosticSnapshot, workSnapshot, cancellationToken ).ConfigureAwait( false );
+                }
+                finally
+                {
+                    await FinishPublicationAsync( ).ConfigureAwait( false );
+                }
+
+                var duration = Environment.TickCount64 - publishing;
+                var pages = Math.Max( 0, CacheWrites( connection ) - before );
+                var written = _writeWindow.Charged - charged;
+                spills = Math.Max( 0, CacheSpills( connection ) - spills );
+                interrupt.Dispose( );
+                await InvalidateFileHandlersAsync( ).ConfigureAwait( false );
+                var checkpointStart = Environment.TickCount64;
+                charged = _writeWindow.Charged;
+                await FinishGenerationCheckpointAsync( connection, budget, pages * pageSize + Math.Max( 0, written - estimate ), cancellationToken )
                     .ConfigureAwait( false );
+
+                lock ( _metricsLock )
+                {
+                    var previous = _publication;
+                    _publication = previous with
+                    {
+                        Generations = previous.Generations + 1,
+                        LastGenerationKind = background ? "automatic" : "manual",
+                        GenerationItems = previous.GenerationItems + count,
+                        GenerationStageBytes = previous.GenerationStageBytes + stageBytes,
+                        GenerationStageWrittenBytes = previous.GenerationStageWrittenBytes + staged,
+                        GenerationStagingMilliseconds = previous.GenerationStagingMilliseconds + staging,
+                        GenerationTransactionMilliseconds = previous.GenerationTransactionMilliseconds + duration,
+                        GenerationWalPages = previous.GenerationWalPages + pages,
+                        GenerationPublicationBytes = previous.GenerationPublicationBytes + written,
+                        GenerationCacheSpills = previous.GenerationCacheSpills + spills,
+                        GenerationCheckpointMilliseconds = previous.GenerationCheckpointMilliseconds + Environment.TickCount64 - checkpointStart,
+                        GenerationCheckpointBytes = previous.GenerationCheckpointBytes + _writeWindow.Charged - charged,
+                        GenerationPacingMilliseconds = previous.GenerationPacingMilliseconds + WriteBudget.Waited + _writeWindow.Waited - paced
+                    };
+                }
             }
-            catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+            finally
             {
-                throw new OperationCanceledException( "The catalog generation was cancelled.", exception, cancellationToken );
+                Interlocked.Decrement( ref _publishing );
+                RestorePublicationCache( settings, cache );
             }
         }
-
-        await InvalidateFileHandlersAsync( )
-            .ConfigureAwait( false );
-
-        // The generation is published; cancelling the cleanup would report a
-        // failure for it.
-        await TruncateWriteAheadLogAsync( connection, CancellationToken.None )
-            .ConfigureAwait( false );
+        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
+        {
+            throw new OperationCanceledException( "The catalog generation was cancelled.", exception, cancellationToken );
+        }
     }
 
-    private async ValueTask PublishGenerationAsync( SqliteConnection connection, IAsyncEnumerable<IndexedItem> items,
-        Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics, Func<IReadOnlyList<IndexWorkItem>> workItems, IProgress<IndexProgress>? progress,
-        CancellationToken cancellationToken )
+    private async ValueTask<long> StageGenerationAsync( SqliteConnection connection, IAsyncEnumerable<IndexedItem> items,
+        PathDelta budget, IProgress<IndexProgress>? progress, CancellationToken cancellationToken )
     {
         ForgetPublishedDiagnostics( );
 
@@ -66,7 +123,7 @@ public sealed partial class SqliteCatalog
         {
             // The connection-local tables spill to disk without holding the main
             // database writer lock while discovery and extraction await I/O.
-            createStage.CommandText = "PRAGMA temp_store = FILE;\n" + CreateRowStageSql( StagedCatalogItems, StagedCatalogSearchRows, byChange: false );
+            createStage.CommandText = CreateRowStageSql( StagedCatalogItems, StagedCatalogSearchRows, byChange: false );
 
             await createStage
                 .ExecuteNonQueryAsync( cancellationToken )
@@ -79,16 +136,17 @@ public sealed partial class SqliteCatalog
             .CreateAsync( connection, StagedCatalogItems, StagedCatalogSearchRows, byChange: false, cancellationToken )
             .ConfigureAwait( false );
 
+        using var batch = new StageBatch( connection, null, null, stager, _writeWindow );
         long indexed = 0;
 
         await foreach ( var item in items
                            .WithCancellation( cancellationToken )
                            .ConfigureAwait( false ) )
         {
-            await stager
-                .StageAsync( item, cancellationToken )
-                .ConfigureAwait( false );
-
+            var bytes = StageEstimate( item, search: true );
+            await budget.StageAsync( bytes, cancellationToken ).ConfigureAwait( false );
+            batch.Reserve( bytes );
+            stager.Stage( item, _writeWindow, null, cancellationToken );
             indexed++;
 
             if ( indexed % GenerationProgressInterval == 0 )
@@ -97,28 +155,40 @@ public sealed partial class SqliteCatalog
             }
         }
 
-        var diagnosticSnapshot = diagnostics( );
-        var workItemSnapshot = workItems( );
+        batch.Finish( );
 
-        await using var transaction = ( SqliteTransaction ) await connection
-            .BeginTransactionAsync( cancellationToken )
-            .ConfigureAwait( false );
+        // Full generations never look up keys during enumeration. Repeated
+        // random inserts into a growing unique index would journal its pages
+        // again for each TEMP batch. Sort once and check uniqueness before
+        // acquiring the main writer. Path deltas need the index throughout.
+        cancellationToken.ThrowIfCancellationRequested( );
+        using var identity = connection.CreateCommand( );
+        identity.CommandText = StageIdentityIndex( StagedCatalogItems );
+        using var limit = _writeWindow.Enter( );
+        identity.ExecuteNonQuery( );
+        return indexed;
+    }
 
-        // Other writers wait for this transaction, so it only copies staged rows.
-        // Catalog rows go in primary-key order through the staged index.
-        await ExecuteNonQueryAsync( connection, transaction, $"""
-                                                              {RecreateCatalogFtsSql}
-                                                              DELETE FROM catalog_items;
-                                                              {CopyStagedRowsSql( StagedCatalogItems, StagedCatalogSearchRows )}
-                                                              """, cancellationToken )
-            .ConfigureAwait( false );
-
-        await ExecuteNonQueryAsync( connection, transaction, """
-                                                             INSERT INTO catalog_state(key, value)
-                                                             VALUES('reindex_required', '0')
-                                                             ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-                                                             """, cancellationToken )
-            .ConfigureAwait( false );
+    private async ValueTask CommitGenerationAsync( SqliteConnection connection, IReadOnlyList<IndexExclusionDiagnostic> diagnosticSnapshot,
+        IReadOnlyList<IndexWorkItem> workItemSnapshot, CancellationToken cancellationToken )
+    {
+        cancellationToken.ThrowIfCancellationRequested( );
+        using var writer = MeasureWriter( connection );
+        var transaction = writer.Transaction;
+        ObservePhase( connection, "generation-writer" );
+        using ( var command = connection.CreateCommand( ) )
+        {
+            command.Transaction = transaction;
+            command.CommandText = $"""
+                {RecreateCatalogFtsSql}
+                {ClearCatalogItemsSql}
+                {CopyStagedRowsSql( StagedCatalogItems, StagedCatalogSearchRows )}
+                INSERT INTO catalog_state(key, value) VALUES('reindex_required', '0')
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """;
+            using var limit = _writeWindow.Enter( );
+            command.ExecuteNonQuery( );
+        }
 
         await ReplaceExclusionDiagnosticsAsync( connection, transaction, diagnosticSnapshot, cancellationToken )
             .ConfigureAwait( false );
@@ -135,63 +205,70 @@ public sealed partial class SqliteCatalog
                 .ConfigureAwait( false );
         }
 
-        await using ( var optimize = connection.CreateCommand( ) )
+        // The scheduled maintenance worker merges FTS segments in bounded
+        // steps. A full optimize here would rewrite them under the same lock.
+        cancellationToken.ThrowIfCancellationRequested( );
+        using ( _writeWindow.Enter( ) )
         {
-            optimize.Transaction = transaction;
-            optimize.CommandText = "INSERT INTO catalog_fts(catalog_fts) VALUES('optimize');";
-
-            await optimize
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
+            transaction.Commit( );
         }
 
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
-
+        Interlocked.Increment( ref _searchRevision );
         // The next incremental batch republishes the same diagnostics.
         RememberPublishedDiagnostics( diagnosticSnapshot );
     }
 
-    // A published generation rewrites every catalog and search row, so the WAL
-    // grows to about the size of the catalog. The automatic checkpoint copies
-    // it back but leaves the file at that size; TRUNCATE returns the space.
-    // TRUNCATE holds the writer lock while its busy handler waits for readers
-    // on an older snapshot, so it runs with the connection's busy timeout off:
-    // it then copies what it can, reports busy in its result row instead of
-    // failing, and journal_size_limit or a later checkpoint finishes the job.
-    private static async ValueTask TruncateWriteAheadLogAsync( SqliteConnection connection, CancellationToken cancellationToken )
+    private async ValueTask FinishGenerationCheckpointAsync( SqliteConnection connection, PathDelta budget, long bytes, CancellationToken token )
     {
-        await using var command = connection.CreateCommand( );
-        command.CommandText = "PRAGMA busy_timeout;";
-
-        var busyTimeout = Convert.ToInt64( await command
-            .ExecuteScalarAsync( cancellationToken )
-            .ConfigureAwait( false ), CultureInfo.InvariantCulture );
-
-        command.CommandText = "PRAGMA busy_timeout = 0; PRAGMA wal_checkpoint(TRUNCATE);";
-
         try
         {
-            await command
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
+            await budget.PaceAsync( bytes, token ).ConfigureAwait( false );
+        }
+        catch ( OperationCanceledException ) when ( token.IsCancellationRequested )
+        {
+            // The generation committed. Hand the copy back to the owner.
+            ScheduleCheckpointRetry( );
+            return;
+        }
+
+        TruncateWriteAheadLog( connection );
+    }
+
+    private void TruncateWriteAheadLog( SqliteConnection connection )
+    {
+        // Copy without a writer lock. Only reclaim space after PASSIVE
+        // drained the WAL. Never wait here for a pinned older generation.
+        using var limit = _writeWindow.Enter( );
+        if ( CheckpointState( connection, copy: true ) is not { Busy: false, Remaining: 0 } )
+        {
+            ScheduleCheckpointRetry( );
+            return;
+        }
+
+        using var command = connection.CreateCommand( );
+        var busyTimeout = ReadSetting( command, "PRAGMA busy_timeout;" );
+        try
+        {
+            command.CommandText = "PRAGMA busy_timeout=0; PRAGMA main.wal_checkpoint(TRUNCATE);";
+            command.ExecuteNonQuery( );
         }
         finally
         {
-            command.CommandText = string.Create( CultureInfo.InvariantCulture, $"PRAGMA busy_timeout = {busyTimeout};" );
-
-            await command
-                .ExecuteNonQueryAsync( CancellationToken.None )
-                .ConfigureAwait( false );
+            command.CommandText = string.Create( CultureInfo.InvariantCulture, $"PRAGMA busy_timeout={busyTimeout};" );
+            command.ExecuteNonQuery( );
         }
     }
 
-    private static async ValueTask ReplaceIndexWorkItemsAsync( SqliteConnection connection, SqliteTransaction transaction,
+    private async ValueTask ReplaceIndexWorkItemsAsync( SqliteConnection connection, SqliteTransaction transaction,
         IReadOnlyList<IndexWorkItem> workItems, CancellationToken cancellationToken )
     {
-        await ExecuteNonQueryAsync( connection, transaction, "DELETE FROM index_work_items;", cancellationToken )
-            .ConfigureAwait( false );
+        using ( var delete = connection.CreateCommand( ) )
+        {
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM index_work_items;";
+            using var limit = _writeWindow.Enter( );
+            delete.ExecuteNonQuery( );
+        }
 
         await using var insert = connection.CreateCommand( );
         insert.Transaction = transaction;
@@ -219,9 +296,9 @@ public sealed partial class SqliteCatalog
             insert.Parameters["$reason"].Value = item.Reason;
             insert.Parameters["$updated_unix_ms"].Value = item.UpdatedUnixMilliseconds;
 
-            await insert
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
+            cancellationToken.ThrowIfCancellationRequested( );
+            using var limit = _writeWindow.Enter( );
+            insert.ExecuteNonQuery( );
         }
     }
 
@@ -254,7 +331,7 @@ public sealed partial class SqliteCatalog
             return DBNull.Value;
         }
 
-        return System.Text.Json.JsonSerializer.Serialize( item.IndexPolicies, CommandDeckJsonContext.Default.ListIndexFieldPolicy );
+        return CatalogPolicyStorage.Encode( item.IndexPolicies );
     }
 
     private static void BindFts( SqliteCommand command, IndexedItem item )
@@ -271,20 +348,27 @@ public sealed partial class SqliteCatalog
         command.Parameters["$config_keys"].Value = ( object? ) item.ConfigKeys ?? string.Empty;
     }
 
-    private sealed class GenerationStage( SqliteConnection connection, string itemTable = StagedCatalogItems, string searchTable = StagedCatalogSearchRows )
-        : IAsyncDisposable
+    private sealed class GenerationStage( SqliteConnection connection, Action<string, int, int>? observer = null ) : IAsyncDisposable
     {
+        // Keep small directory stages resident and retain file-backed spill
+        // for larger ones. The cache belongs to the disposable TEMP database.
+        public void ReserveDirectoryCache( )
+        {
+            using var command = connection.CreateCommand( );
+            command.CommandText = "PRAGMA temp.cache_size=-32768;";
+            command.ExecuteNonQuery( );
+        }
+
         public async ValueTask DisposeAsync( )
         {
-            // A pooled handle keeps TEMP tables even with temp_store already FILE.
-            // Drop this stage explicitly before returning the physical connection.
+            // Each stage owns the TEMP database on its private connection.
+            // DROP alone leaves its file and free pages in the pool. Reusing
+            // those pages journals them on each subsequent staged insert.
+            // Changing temp_store closes that database and its page cache.
             await using var cleanup = connection.CreateCommand( );
-
-            cleanup.CommandText = $"DROP TABLE IF EXISTS temp.{searchTable}; DROP TABLE IF EXISTS temp.{itemTable};";
-
-            await cleanup
-                .ExecuteNonQueryAsync( CancellationToken.None )
-                .ConfigureAwait( false );
+            cleanup.CommandText = "PRAGMA temp_store=DEFAULT; PRAGMA temp_store=FILE;";
+            await cleanup.ExecuteNonQueryAsync( CancellationToken.None ).ConfigureAwait( false );
+            observer?.Invoke( "cleanup", CacheWrites( connection ), CacheSpills( connection ) );
         }
     }
 }

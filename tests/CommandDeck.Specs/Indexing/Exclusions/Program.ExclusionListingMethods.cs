@@ -13,9 +13,11 @@ public static partial class Program
                 var root = Directory.CreateDirectory( Path.Combine( sandbox, $"project-{length}" ) ).FullName;
                 var parent = root;
                 var targetLength = longRoot ? length : root.Length + 1 + length;
-                while ( targetLength - parent.Length > 101 )
+                // Leave room for a separator and a nonempty final name, including the hidden-file dot.
+                const int componentLength = 100;
+                while ( targetLength - parent.Length >= componentLength + 1 + 3 )
                 {
-                    parent = Directory.CreateDirectory( Path.Combine( parent, new string( 'a', 100 ) ) ).FullName;
+                    parent = Directory.CreateDirectory( Path.Combine( parent, new string( 'a', componentLength ) ) ).FullName;
                 }
 
                 string excluded;
@@ -31,6 +33,7 @@ public static partial class Program
                     excluded = Path.Combine( parent, "." + new string( 'b', targetLength - parent.Length - 2 ) );
                 }
 
+                Equal( length, longRoot ? root.Length : Path.GetRelativePath( root, excluded ).Length );
                 await File.WriteAllTextAsync( excluded, "excluded marker" );
 
                 var options = DeveloperIndexOptions( Path.Combine( sandbox, $"catalog-{length}.db" ), root, incremental: false );

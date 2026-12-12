@@ -31,65 +31,80 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     private IndexExclusionPolicy? _savedPolicy;
     private long _savedRevision;
     private bool _savedIncomplete;
+    private bool _appendInterrupted;
+    private int _records;
+    private long _bytesWritten;
+
+    public long BytesWritten => Interlocked.Read( ref _bytesWritten );
+
+    // Why the last restore failed, for the startup log; no paths.
+    public string? RestoreFailure { get; private set; }
 
     public bool TryRestoreCurrent( IndexExclusionPolicy policy )
     {
+        RestoreFailure = null;
+
         try
         {
-            if ( IsStateUnavailable( ) || File.Exists( _stalePath ) )
+            if ( IsStateUnavailable( ) )
             {
+                RestoreFailure = "unavailable";
+
+                return false;
+            }
+
+            if ( File.Exists( _stalePath ) )
+            {
+                RestoreFailure = "stale";
+
                 return false;
             }
 
             using StreamReader reader = new( _path, Encoding.UTF8 );
-            if ( reader.ReadLine( ) != policy.ConfigurationFingerprint )
+            var header = reader.ReadLine( );
+            if ( header != policy.ConfigurationFingerprint )
             {
+                RestoreFailure = header == IncompleteFingerprint ? "incomplete" : "configuration-changed";
+
                 return false;
             }
 
-            List<PolicyInputStamp> inputs = [];
-
+            Dictionary<string, PolicyInputStamp> inputs = new( StringComparer.Ordinal );
+            _records = 0;
             while ( reader.ReadLine( ) is { } line )
             {
-                var fields = line.Split( '|' );
-                if ( IsInvalidInputRecord( inputs, fields ) )
+                if ( !ReadInput( line, inputs ) )
                 {
+                    RestoreFailure = "invalid-record";
+
                     return false;
                 }
-
-                if ( fields[0] == VersionedDirectoryRecordKind )
-                {
-                    var stamp = ReadVersionedDirectory( fields );
-                    if ( stamp is null )
-                    {
-                        return false;
-                    }
-
-                    inputs.Add( stamp );
-
-                    continue;
-                }
-
-                var path = Decode( fields[1] );
-                if ( !Path.IsPathFullyQualified( path ) )
-                {
-                    return false;
-                }
-
-                inputs.Add( new PolicyInputStamp( path, fields[0] == DirectoryRecordKind, fields[2] )
-                {
-                    Scopes = fields
-                        .Skip( 3 )
-                        .Select( Decode )
-                        .ToArray( )
-                } );
             }
 
-            if ( !policy.RestoreInputsIfCurrent( inputs ) )
+            if ( inputs.Count > MaximumInputs )
             {
+                RestoreFailure = "incomplete";
+
                 return false;
             }
 
+            var repaired = RemoveMissingTrees( inputs );
+            if ( !policy.RestoreInputsIfCurrent( [.. inputs.Values] ) )
+            {
+                RestoreFailure = "input-changed";
+
+                return false;
+            }
+
+            if ( repaired )
+            {
+                reader.Dispose( );
+                Write( policy, force: true );
+
+                return true;
+            }
+
+            policy.Inputs.Acknowledge( policy.InputRevision );
             _savedPolicy = policy;
             _savedRevision = policy.InputRevision;
 
@@ -97,7 +112,109 @@ internal sealed class IndexPolicyStateStore( string databasePath )
         }
         catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or FormatException )
         {
+            RestoreFailure = exception.GetType( ).Name;
+
             return false;
+        }
+    }
+
+    private bool ReadInput( string line, Dictionary<string, PolicyInputStamp> inputs )
+    {
+        var fields = line.Split( '|' );
+        if ( fields.Length < 3 || ++_records > MaximumInputs * 2 )
+        {
+            return false;
+        }
+
+        var path = Decode( fields[1] );
+        if ( !Path.IsPathFullyQualified( path ) )
+        {
+            return false;
+        }
+
+        if ( fields[0] == "x" )
+        {
+            inputs.Remove( path );
+
+            return fields.Length == 3 && fields[2].Length == 0;
+        }
+
+        PolicyInputStamp? stamp = fields[0] switch
+        {
+            VersionedDirectoryRecordKind => ReadVersionedDirectory( fields ),
+            DirectoryRecordKind or FileRecordKind => new PolicyInputStamp( path, fields[0] == DirectoryRecordKind, fields[2] )
+            {
+                Scopes = fields.Skip( 3 ).Select( Decode ).ToArray( )
+            },
+            _ => null
+        };
+
+        if ( stamp is null )
+        {
+            return false;
+        }
+
+        inputs[path] = stamp;
+
+        return true;
+    }
+
+    // Old snapshots can retain a removed worktree including its non-empty
+    // markers. Never discard the fingerprint of a live or inaccessible tree.
+    private static bool RemoveMissingTrees( Dictionary<string, PolicyInputStamp> inputs )
+    {
+        HashSet<string> missing = new( StringComparer.Ordinal );
+        foreach ( var input in inputs.Values )
+        {
+            if ( input.Directory && !LinuxMountIdentity.GetVersion( input.Path ).Exists )
+            {
+                if ( !IndexPathProbe.Missing( input.Path ) )
+                {
+                    throw new IOException( "A saved policy directory is unavailable." );
+                }
+
+                missing.Add( input.Path );
+            }
+        }
+
+        if ( missing.Count == 0 )
+        {
+            return false;
+        }
+
+        foreach ( var path in missing )
+        {
+            inputs.Remove( path );
+        }
+
+        foreach ( var input in inputs.Values.Where( static input => !input.Directory ).ToArray( ) )
+        {
+            var scopes = input.Scopes.Where( scope => !missing.Contains( scope ) ).ToArray( );
+            if ( scopes.Length > 0 )
+            {
+                inputs[input.Path] = input with { Scopes = scopes };
+            }
+            else if ( input.Scopes.Length > 0 || missing.Contains( Path.GetDirectoryName( input.Path )! ) )
+            {
+                inputs.Remove( input.Path );
+            }
+        }
+
+        return true;
+    }
+
+    public long EstimateWriteBytes( IndexExclusionPolicy policy )
+    {
+        lock ( _writeLock )
+        {
+            if ( IsAlreadySaved( policy ) || IsRewriteTooSoon( policy ) )
+            {
+                return 0;
+            }
+
+            var count = MustCompact( policy ) ? policy.InputCount : policy.Inputs.PendingCount;
+
+            return 200L * count;
         }
     }
 
@@ -140,13 +257,15 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 WriteSnapshot( IncompleteFingerprint, inputs );
                 _savedIncomplete = true;
             }
-            else
+            else if ( !TryAppend( policy, out revision ) )
             {
                 inputs = policy.SnapshotInputs( out revision );
                 WriteSnapshot( policy.ConfigurationFingerprint, inputs );
                 _savedIncomplete = inputs.Length > MaximumInputs;
             }
 
+            policy.Inputs.Acknowledge( revision );
+            _appendInterrupted = false;
             ClearStale( );
             _lastWriteTimestamp = Environment.TickCount64;
 
@@ -162,7 +281,7 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     {
         lock ( _writeLock )
         {
-            if ( _staleMarked )
+            if ( _staleMarked || !IsAlreadySaved( policy ) )
             {
                 Write( policy, force: true );
             }
@@ -207,6 +326,50 @@ internal sealed class IndexPolicyStateStore( string databasePath )
         _staleMarked = false;
     }
 
+    private bool MustCompact( IndexExclusionPolicy policy ) =>
+        !ReferenceEquals( _savedPolicy, policy ) || _appendInterrupted || _savedIncomplete || IsStateUnavailable( ) ||
+        _records > Math.Max( 128, policy.InputCount * 3 / 2 ) || policy.Inputs.PendingCount > Math.Max( 64, policy.InputCount / 4 );
+
+    // A durable stale marker brackets the append. A crash or torn record
+    // forces reconciliation. Compact atomically once the tail approaches the
+    // size of its base, including across restarts.
+    private bool TryAppend( IndexExclusionPolicy policy, out long revision )
+    {
+        revision = 0;
+        if ( MustCompact( policy ) )
+        {
+            return false;
+        }
+
+        var changes = policy.Inputs.Changes( out revision );
+        if ( changes is null )
+        {
+            return false;
+        }
+
+        MarkStale( );
+        _appendInterrupted = true;
+        using FileStream stream = new( _path, FileMode.Append, FileAccess.Write, FileShare.None );
+        var start = stream.Position;
+        using StreamWriter writer = new( stream, Encoding.UTF8, leaveOpen: true );
+        foreach ( var (path, stamp) in changes )
+        {
+            writer.WriteLine( stamp is null ? $"x|{IndexStateEncoding.Encode( path )}|" : FormatInput( stamp ) );
+        }
+
+        writer.Flush( );
+        stream.Flush( flushToDisk: true );
+        _records += changes.Count;
+        Interlocked.Add( ref _bytesWritten, stream.Position - start );
+
+        return stream.Position <= MaximumStateBytes;
+    }
+
+    private static string FormatInput( PolicyInputStamp input ) =>
+        TryFormatVersionedDirectory( input ) ?? string.Join( '|',
+            new[] { input.Directory ? DirectoryRecordKind : FileRecordKind, IndexStateEncoding.Encode( input.Path ), input.Fingerprint }.Concat(
+                input.Scopes.Select( IndexStateEncoding.Encode ) ) );
+
     private void WriteSnapshot( string configurationFingerprint, PolicyInputStamp[] inputs )
     {
         var temporary = _path + AtomicFileNames.TemporarySuffix;
@@ -235,16 +398,7 @@ internal sealed class IndexPolicyStateStore( string databasePath )
 
                 foreach ( var input in inputs.Take( MaximumInputs ) )
                 {
-                    if ( TryFormatVersionedDirectory( input ) is { } versioned )
-                    {
-                        writer.WriteLine( versioned );
-
-                        continue;
-                    }
-
-                    writer.WriteLine( string.Join( '|',
-                        new[] { input.Directory ? DirectoryRecordKind : FileRecordKind, IndexStateEncoding.Encode( input.Path ), input.Fingerprint }.Concat(
-                            input.Scopes.Select( IndexStateEncoding.Encode ) ) ) );
+                    writer.WriteLine( FormatInput( input ) );
                 }
 
                 writer.Flush( );
@@ -252,6 +406,8 @@ internal sealed class IndexPolicyStateStore( string databasePath )
             }
         }
 
+        _records = inputs.Length;
+        Interlocked.Add( ref _bytesWritten, new FileInfo( temporary ).Length );
         File.Move( temporary, _path, overwrite: true );
 
         if ( OperatingSystem.IsLinux( ) )
@@ -319,12 +475,6 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     private bool IsStateUnavailable( )
     {
         return !File.Exists( _path ) || new FileInfo( _path ).Length > MaximumStateBytes;
-    }
-
-    private static bool IsInvalidInputRecord( List<PolicyInputStamp> inputs, string[] fields )
-    {
-        return fields.Length < 3 || fields[0] is not (DirectoryRecordKind or VersionedDirectoryRecordKind or FileRecordKind) ||
-               inputs.Count >= MaximumInputs;
     }
 
     private bool IsIncompleteAlreadySaved( IndexExclusionPolicy policy )

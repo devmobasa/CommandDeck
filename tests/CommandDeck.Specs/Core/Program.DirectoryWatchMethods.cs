@@ -244,7 +244,7 @@ public static partial class Program
                     }
 
                     return ValueTask.FromResult( true );
-                }, ( roots, _ ) =>
+                }, ( roots, _, _ ) =>
                 {
                     reconciled.Enqueue( string.Join( ",", roots ) );
 

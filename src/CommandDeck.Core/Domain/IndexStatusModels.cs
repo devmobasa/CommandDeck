@@ -56,6 +56,8 @@ public sealed class IncrementalIndexStatus
     public string? LastError { get; init; }
     public required string ExtractorVersion { get; init; }
     public List<IndexRootStatus> Roots { get; init; } = [];
+    public IndexActivity Activity { get; init; } = new( );
+    public IndexPublication Publication { get; init; } = new( );
     public long IgnoredEventCount { get; init; }
     public int MaximumObservedBatchCount { get; init; }
     public int LastReconciledRootCount { get; init; }
@@ -70,6 +72,9 @@ public sealed class IndexMaintenanceStatus
     public DateTimeOffset? LastCompletedAt { get; init; }
     public DateTimeOffset? NextRunAt { get; init; }
     public string? LastError { get; init; }
+    public long DurationMilliseconds { get; init; }
+    public string? OptimizationDeferredReason { get; init; }
+    public DateTimeOffset? LastOptimizedAt { get; init; }
     public long RemovedStalePathCount { get; init; }
 }
 
@@ -144,4 +149,70 @@ public sealed class IndexReindexScope
     public string Kind { get; init; } = IndexReindexScopeKinds.Full;
     public string? RootId { get; init; }
     public string? Path { get; init; }
+}
+
+public sealed record IndexPublication
+{
+    public long StageWrittenBytes { get; init; }
+    public long ScheduledMergeBytes { get; init; }
+    public long ScheduledMergeMilliseconds { get; init; }
+    public long WriterWaitMilliseconds { get; init; }
+    public long WriterHeldMilliseconds { get; init; }
+    public long WriterPacingMilliseconds { get; init; }
+    public string? LastGenerationKind { get; init; }
+    public long Generations { get; init; }
+    public long GenerationItems { get; init; }
+    public long GenerationStageBytes { get; init; }
+    public long GenerationStageWrittenBytes { get; init; }
+    public long GenerationStagingMilliseconds { get; init; }
+    public long GenerationTransactionMilliseconds { get; init; }
+    public long GenerationWalPages { get; init; }
+    public long GenerationPublicationBytes { get; init; }
+    public long GenerationCacheSpills { get; init; }
+    public long GenerationCheckpointMilliseconds { get; init; }
+    public long GenerationCheckpointBytes { get; init; }
+    public long GenerationPacingMilliseconds { get; init; }
+    public long DirectoryScans { get; init; }
+    public long Inspected { get; init; }
+    public long Unchanged { get; init; }
+    public long Inserted { get; init; }
+    public long Updated { get; init; }
+    public long Removed { get; init; }
+    public long SearchMutations { get; init; }
+    public long StagedItems { get; init; }
+    public long StageBytes { get; init; }
+    public long TransactionMilliseconds { get; init; }
+    public long WalPagesWritten { get; init; }
+    public long CacheSpills { get; init; }
+    public long CheckpointMilliseconds { get; init; }
+    public long EstimatedWalBytes { get; init; }
+    public long CheckpointFrames { get; init; }
+    public long CheckpointedFrames { get; init; }
+    public long RemainingCheckpointFrames { get; init; }
+    public long StagingMilliseconds { get; init; }
+    public long RecoveryBatches { get; init; }
+    public long PacingMilliseconds { get; init; }
+}
+
+public sealed record IndexActivity
+{
+    public long Received { get; init; }
+    public long Coalesced { get; init; }
+    public long Applied { get; init; }
+    public long LostSignals { get; init; }
+    public long KernelOverflows { get; init; }
+    public long HandlerFailures { get; init; }
+    public long WatcherRestarts { get; init; }
+    public long PolicyChanges { get; init; }
+    public long JournalFailures { get; init; }
+    public long PolicyBytes { get; init; }
+    public int PolicyInputs { get; init; }
+    public long OldestPendingMilliseconds { get; init; }
+    public long MaximumReaderMilliseconds { get; init; }
+    public long Retries { get; init; }
+    public long Cancellations { get; init; }
+    public long ManualReindexes { get; init; }
+    public long ScheduledMaintenance { get; init; }
+    public string? LastRecoveryReason { get; init; }
+    public string[] LastRecoveryRootIds { get; init; } = [];
 }

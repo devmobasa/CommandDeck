@@ -16,6 +16,9 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
     private readonly IncrementalIndexEngine _incremental;
     private readonly SemaphoreSlim _indexLock = new( 1, 1 );
     private readonly Action<IndexDiagnostic>? _diagnostic;
+    private long _manualReindexes;
+    private long _scheduledMaintenance;
+    private int _startupReported;
     private bool _disposed;
     private bool _disabledPolicyChecked;
 
@@ -41,7 +44,8 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
         _maintenanceStateStore = new IndexMaintenanceStateStore( options.Storage.DatabasePath );
         RestoreMaintenanceState( _maintenanceStateStore.Read( ) );
 
-        _incremental = new IncrementalIndexEngine( options, _files.Exclusions, ApplyPathsAsync, ReconcileAsync );
+        _incremental = new IncrementalIndexEngine( options, _files.Exclusions, ApplyPathsAsync, ReconcileAsync,
+            budget: (catalog as SqliteCatalog)?.WriteBudget );
     }
 
     public ValueTask StartAsync( CancellationToken cancellationToken ) =>
@@ -60,6 +64,11 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
         await _incremental
             .StartAsync( cancellationToken )
             .ConfigureAwait( false );
+
+        if ( Interlocked.Exchange( ref _startupReported, 1 ) == 0 )
+        {
+            ReportStartupReconciliation( );
+        }
 
         if ( reconcilePolicy && _reindexPending )
         {
@@ -180,6 +189,7 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
     public async ValueTask<ReindexReport> ReindexAsync( IndexReindexScope scope, IProgress<IndexProgress>? progress, CancellationToken cancellationToken )
     {
         ArgumentNullException.ThrowIfNull( scope );
+        Interlocked.Increment( ref _manualReindexes );
         ObjectDisposedException.ThrowIf( _disposed, this );
 
         // A full reindex already brings the policy current, so it must not queue a
@@ -289,53 +299,71 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
             .ConfigureAwait( false );
 
         EnsureCatalogMutationOwnership( );
-        var roots = _incremental.Resume( rootId );
-        var targetsChanged = _incremental.RestoreWatchers( rootId, cancellationToken: cancellationToken );
-
         await _indexLock
             .WaitAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        var began = false;
+        HashSet<string> published = new( StringComparer.Ordinal );
         try
         {
+            var roots = _incremental.BeginResume( rootId );
+            began = true;
             CancelFullScan( );
+            var targetsChanged = _incremental.RestoreWatchers( rootId, cancellationToken: cancellationToken );
+            foreach ( var root in roots )
+            {
+                _incremental.RefreshResumeCoverage( root, cancellationToken );
+            }
 
             if ( targetsChanged )
             {
-                await ReindexCoreAsync( progress: null, cancellationToken )
-                    .ConfigureAwait( false );
+                // A retargeted root invalidates the shared generation.
+                await ReindexCoreAsync( progress: null, cancellationToken ).ConfigureAwait( false );
+                await _incremental.SavePolicyStateAsync( cancellationToken, resuming: true ).ConfigureAwait( false );
+                cancellationToken.ThrowIfCancellationRequested( );
+                published.UnionWith( roots );
             }
             else
             {
                 foreach ( var root in roots )
                 {
-                    if ( !_files.TryResolveChangePath( root, out var canonicalRoot ) )
+                    cancellationToken.ThrowIfCancellationRequested( );
+                    if ( !Directory.Exists( root ) || !_files.TryResolveChangePath( root, out var canonicalRoot ) )
                     {
+                        _incremental.ReportUnavailableResume( root );
+                        if ( rootId is not null )
+                        {
+                            throw new IOException( "A resumed index root is unavailable." );
+                        }
+
                         continue;
                     }
 
-                    var indexed = await ReplaceDirectoryAsync( root, canonicalRoot, cancellationToken )
+                    var indexed = await ReplaceDirectoryAsync( root, canonicalRoot, background: true, cancellationToken )
                         .ConfigureAwait( false );
 
-                    _incremental.RecordRootScan( canonicalRoot, indexed );
+                    await _incremental.SavePolicyStateAsync( cancellationToken, resuming: true ).ConfigureAwait( false );
+                    cancellationToken.ThrowIfCancellationRequested( );
+                    _incremental.RecordRootScan( root, indexed );
+                    published.Add( root );
                 }
             }
         }
-        catch
-        {
-            _incremental.Pause( rootId );
-
-            throw;
-        }
         finally
         {
-            StartBackgroundReindex( );
-            _indexLock.Release( );
-        }
-
-        foreach ( var root in _options.Indexing.Roots )
-        {
-            _incremental.RetryUnwatchedDirectories( IndexRootPaths.Normalize( root.Path ), cancellationToken );
+            try
+            {
+                if ( began )
+                {
+                    _incremental.FinishResume( rootId, published );
+                }
+            }
+            finally
+            {
+                StartBackgroundReindex( );
+                _indexLock.Release( );
+            }
         }
     }
 
@@ -379,6 +407,15 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
 
         return result;
     }, cancellationToken );
+
+    // A start that rescans costs minutes; the log says why one did.
+    private void ReportStartupReconciliation( )
+    {
+        var status = _incremental.GetStatus( );
+
+        ReportDiagnostic( $"event=index.startup_state reconcile={status.ReconciliationReason ?? "none"} reindex_pending={_reindexPending} " +
+                          $"policy_restore={_incremental.PolicyRestoreFailure ?? "current"}" );
+    }
 
     public async ValueTask DisposeAsync( )
     {

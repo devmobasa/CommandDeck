@@ -16,7 +16,7 @@ internal sealed partial class SqliteUsageHistoryStore
         var boundedLimit = Math.Clamp( limit, 1, MaximumSnapshotEntries );
         var cutoff = AdaptiveCutoffUnixMilliseconds( );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await read( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -86,7 +86,7 @@ internal sealed partial class SqliteUsageHistoryStore
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await read( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -158,7 +158,7 @@ internal sealed partial class SqliteUsageHistoryStore
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await read( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );

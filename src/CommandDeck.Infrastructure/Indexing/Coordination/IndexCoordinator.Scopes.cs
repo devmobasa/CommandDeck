@@ -32,7 +32,7 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
 
         if ( directory )
         {
-            indexed = await ReplaceDirectoryAsync( path, canonicalPath, cancellationToken )
+            indexed = await ReplaceDirectoryAsync( path, canonicalPath, background: false, cancellationToken )
                 .ConfigureAwait( false );
         }
         else
@@ -40,6 +40,11 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
             var items = await _files
                 .IndexPathAsync( path, cancellationToken )
                 .ConfigureAwait( false );
+
+            if ( items.Count == 0 && IndexPathProbe.Unavailable( path ) )
+            {
+                throw new IOException( "The file cannot be inspected." );
+            }
 
             await _catalog
                 .ApplyPathChangesAsync( [

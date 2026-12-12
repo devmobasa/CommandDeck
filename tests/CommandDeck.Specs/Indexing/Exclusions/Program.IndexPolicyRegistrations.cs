@@ -4,6 +4,7 @@ public static partial class Program
 {
     private static async Task RunIndexPolicyRegistrationsAsync( )
     {
+        Run( "localized policy pruning scales", LocalizedPolicyPruningScales );
         await RunAsync( "directory renames preserve destinations and moved ignore rules", RenamingDirectoriesWithIgnoreInputsPreservesResultsAsync );
         await RunAsync( "previews and AI attachments obey the most specific index root", PreviewsUseTheMostSpecificIndexRootAsync );
         await RunAsync( "ordinary edits preserve policy snapshots before and after restart", OrdinaryEditsDoNotRewritePolicySnapshotsAsync );
@@ -62,6 +63,8 @@ public static partial class Program
         await RunAsync( "a symlinked root does not register missing ignore files", SymlinkedRootDoesNotRegisterMissingIgnoreFilesAsync );
         await RunAsync( "unchanged exclusion diagnostics are not rewritten", UnchangedExclusionDiagnosticsAreNotRewrittenAsync );
         Run( "SQLite temporary files are treated as index storage", SqliteTemporaryFilesAreStorage );
+        Run( "policy snapshot appends small changes and repairs dead worktrees", PolicySnapshotPrunesWorktrees );
+        await RunAsync( "policy snapshot prunes ignored scratch after teardown in either order", ScratchTeardownAsync );
         await RunAsync( "policy snapshots restore folders by their status", PolicySnapshotRestoresFoldersByStatusAsync );
         Run( "policy snapshot rewrites are throttled behind a stale marker", PolicySnapshotRewritesAreThrottledBehindAStaleMarker );
         Run( "churning home folders are excluded by default", ChurningHomeFoldersAreExcludedByDefault );

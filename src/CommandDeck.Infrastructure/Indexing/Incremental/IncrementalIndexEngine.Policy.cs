@@ -5,103 +5,188 @@ internal sealed partial class IncrementalIndexEngine
     private const string PolicyWatcherOverflowReason = "policy-watcher-overflow";
 
     private readonly object _policyWatcherLock = new( );
-    private readonly Dictionary<string, FileSystemWatcher> _policyWatchers = new( StringComparer.Ordinal );
+    private sealed record PolicyWatch( FileSystemWatcher Watcher, LinuxDirectoryIdentity Identity );
+
+    private readonly Dictionary<string, PolicyWatch> _policyWatchers = new( StringComparer.Ordinal );
     private bool _policyWatchersDisposed;
 
-    public void SavePolicyState( )
+    private readonly IndexWriteBudget? _budget;
+
+    public async ValueTask SavePolicyStateAsync( CancellationToken token, bool resuming = false )
     {
+        RefreshPolicyWatchers( resuming, token );
         if ( !PolicyReconciliationRequired )
         {
+            var estimate = _policyState.EstimateWriteBytes( _exclusions );
+            if ( _budget is not null && estimate > 0 )
+            {
+                await _budget.PaceAsync( estimate, recovery: false, token ).ConfigureAwait( false );
+            }
+
             _policyState.Write( _exclusions );
         }
-
-        RefreshPolicyWatchers( );
     }
 
-    private void RefreshPolicyWatchers( )
+    private void RefreshPolicyWatchers( bool requireCoverage = false, CancellationToken token = default )
     {
         if ( CannotReconcilePolicy( ) )
         {
             return;
         }
 
-        lock ( _policyWatcherLock )
+        var directories = _exclusions.ExternalControlDirectories( ).ToHashSet( StringComparer.Ordinal );
+        List<FileSystemWatcher> retired = [];
+        var recheck = requireCoverage;
+        try
         {
-            if ( _policyWatchersDisposed )
+            lock ( _policyWatcherLock )
             {
-                return;
-            }
-
-            var directories = _exclusions
-                .ExternalControlDirectories( )
-                .ToHashSet( StringComparer.Ordinal );
-
-            foreach ( var existing in _policyWatchers
-                         .Keys.Where( path => !directories.Contains( path ) )
-                         .ToArray( ) )
-            {
-                _policyWatchers[existing]
-                    .Dispose( );
-
-                _policyWatchers.Remove( existing );
-            }
-
-            foreach ( var directory in directories )
-            {
-                if ( _policyWatchers.ContainsKey( directory ) )
+                if ( _policyWatchersDisposed )
                 {
-                    continue;
+                    return;
                 }
 
-                try
+                foreach ( var (path, registration) in _policyWatchers )
                 {
-                    FileSystemWatcher watcher = CreatePolicyWatcher( directory );
-                    watcher.Created += OnUpsert;
-                    watcher.Changed += OnUpsert;
-                    watcher.Deleted += OnDelete;
-                    watcher.Renamed += OnRename;
-                    watcher.Error += ( _, _ ) => RequireReconciliation( PolicyWatcherOverflowReason );
-                    watcher.EnableRaisingEvents = true;
-                    _policyWatchers.Add( directory, watcher );
+                    if ( directories.Contains( path ) && LinuxMountIdentity.TryGetDirectory( path, true, out var identity )
+                         && identity == registration.Identity )
+                    {
+                        continue;
+                    }
+
+                    _policyWatchers.Remove( path );
+                    retired.Add( registration.Watcher );
                 }
-                catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or ArgumentException )
+
+                foreach ( var directory in directories )
                 {
-                    SetError( $"Could not watch repository ignore rules: {exception.Message}" );
+                    if ( !_policyWatchers.ContainsKey( directory ) )
+                    {
+                        RegisterPolicyWatcher( directory, retired, requireCoverage );
+                        recheck = true;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach ( var watcher in retired )
+            {
+                watcher.Dispose( );
+            }
+        }
+
+        // Re-read after arming a new instance, including after a directory
+        // replacement. Events arriving after this point are already covered.
+        if ( recheck )
+        {
+            foreach ( var path in _exclusions.ExternalControlFiles( ) )
+            {
+                token.ThrowIfCancellationRequested( );
+                if ( _exclusions.Inputs.ControlChangedSinceObservation( path ) )
+                {
+                    Record( IncrementalEventKind.Upsert, path, null );
                 }
             }
         }
     }
 
+    private void RegisterPolicyWatcher( string directory, List<FileSystemWatcher> retired, bool requireCoverage )
+    {
+        FileSystemWatcher? watcher = null;
+        try
+        {
+            if ( !LinuxMountIdentity.TryGetDirectory( directory, true, out var identity ) )
+            {
+                throw new DirectoryNotFoundException( directory );
+            }
+
+            watcher = CreatePolicyWatcher( directory );
+            watcher.Created += OnUpsert;
+            watcher.Changed += OnUpsert;
+            watcher.Deleted += OnDelete;
+            watcher.Renamed += OnRename;
+            watcher.Error += OnPolicyWatcherError;
+            _policyWatchers.Add( directory, new PolicyWatch( watcher, identity ) );
+            watcher.EnableRaisingEvents = true;
+        }
+        catch ( Exception error ) when ( error is IOException or UnauthorizedAccessException or ArgumentException )
+        {
+            if ( watcher is not null )
+            {
+                _policyWatchers.Remove( directory );
+                retired.Add( watcher );
+            }
+
+            SetError( $"Could not watch repository ignore rules: {error.Message}" );
+            if ( requireCoverage )
+            {
+                throw;
+            }
+        }
+    }
+
+    private void OnPolicyWatcherError( object sender, ErrorEventArgs args )
+    {
+        var failed = ( FileSystemWatcher ) sender;
+        var directory = failed.Path;
+        lock ( _policyWatcherLock )
+        {
+            if ( !_policyWatchers.TryGetValue( directory, out var current ) || !ReferenceEquals( current.Watcher, failed ) )
+            {
+                return;
+            }
+
+            _policyWatchers.Remove( directory );
+        }
+
+        // A callback from a retired instance must never evict its replacement.
+        // Disposal can wait for callbacks, so do it on a separate worker.
+        ThreadPool.QueueUserWorkItem( static watcher => watcher.Dispose( ), failed, preferLocal: false );
+        if ( _exclusions.Inputs.ControlScopes( directory ).Any( ) )
+        {
+            Record( IncrementalEventKind.Upsert, directory, null );
+        }
+        else
+        {
+            RequireReconciliation( PolicyWatcherOverflowReason );
+        }
+    }
+
     private void DisposePolicyWatchers( )
     {
+        PolicyWatch[] retired;
         lock ( _policyWatcherLock )
         {
             _policyWatchersDisposed = true;
-
-            foreach ( var watcher in _policyWatchers.Values )
-            {
-                watcher.Dispose( );
-            }
-
+            retired = [.. _policyWatchers.Values];
             _policyWatchers.Clear( );
+        }
+
+        foreach ( var registration in retired )
+        {
+            registration.Watcher.Dispose( );
         }
     }
 
     private async ValueTask ReconcilePendingAsync( CancellationToken cancellationToken )
     {
         string? reason;
+        long version;
 
         lock ( _statusLock )
         {
             _reconciling = true;
             reason = _reconciliationReason;
+            version = _recoveryVersion;
         }
 
         // Capture every affected root and the sequence before scanning. Events
         // arriving during reconciliation must survive that scan's checkpoint.
-        var snapshot = _journal.ReadPending( );
-        var checkpoint = snapshot.Count > 0 ? snapshot[^1].Sequence : _journal.LastSequence;
-        var affectedRoots = GetAffectedRoots( reason, snapshot );
+        var limit = reason == IndexingConstants.ExtractorChangedReason ? 0 : MaximumBatchLimit;
+        var snapshot = _journal.CaptureRecovery( limit, out var checkpoint );
+
+        string[] affectedRoots = [];
 
         try
         {
@@ -113,22 +198,24 @@ internal sealed partial class IncrementalIndexEngine
             if ( recoveryRoots.Count > 0 )
             {
                 var targetsChanged = RestoreWatchers( rootId: null, recoveryRoots, cancellationToken );
-                if ( targetsChanged )
+                if ( !targetsChanged && reason == WatcherOverflowReason )
                 {
-                    affectedRoots = [];
-                }
-                else if ( affectedRoots.Length > 0 )
-                {
-                    affectedRoots = affectedRoots
-                        .Concat( recoveryRoots )
-                        .Distinct( StringComparer.Ordinal )
-                        .ToArray( );
+                    affectedRoots = [.. recoveryRoots];
                 }
             }
 
-            _lastReconciledRootCount = affectedRoots.Length;
+            // Keep both sides of moves in the same publication, including
+            // changes outside the interrupted roots.
+            var outside = affectedRoots.Length == 0 ? [] : PlanChanges( snapshot, cancellationToken, affectedRoots );
+            lock ( _statusLock )
+            {
+                _lastReconciledRootCount = affectedRoots.Length;
+                _lastRecoveryReason = reason;
+                _lastRecoveryIds = _roots.Values.Where( root => affectedRoots.Length == 0 || affectedRoots.Contains( root.Path, StringComparer.Ordinal ) )
+                    .Select( static root => root.Id ).ToArray( );
+            }
 
-            var reconciled = await _reconcile( affectedRoots, cancellationToken )
+            var reconciled = await _reconcile( affectedRoots, outside, cancellationToken )
                 .ConfigureAwait( false );
 
             if ( !reconciled )
@@ -143,14 +230,15 @@ internal sealed partial class IncrementalIndexEngine
                 return;
             }
 
-            SavePolicyState( );
+            await SavePolicyStateAsync( cancellationToken ).ConfigureAwait( false );
             _journal.AdvanceCheckpoint( checkpoint, ContentExtractor.ExtractorVersion );
 
             lock ( _statusLock )
             {
                 _reconciling = false;
 
-                if ( _pausedUntilFullScan )
+                RecordApplied( snapshot.Length, affectedRoots.Length + outside.Length );
+                if ( _pausedUntilFullScan || version != _recoveryVersion )
                 {
                     return;
                 }
@@ -191,22 +279,6 @@ internal sealed partial class IncrementalIndexEngine
             IncludeSubdirectories = false,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
         };
-    }
-
-    private string[] GetAffectedRoots( string? reason, IReadOnlyList<IncrementalJournalEvent> snapshot )
-    {
-        if ( reason is WatcherOverflowReason )
-        {
-            return snapshot
-                .SelectMany( static entry => entry.OldPath is null ? new[] { entry.Path } : [entry.Path, entry.OldPath] )
-                .Select( path => FindRoot( path )
-                    ?.Path )
-                .OfType<string>( )
-                .Distinct( StringComparer.Ordinal )
-                .ToArray( );
-        }
-
-        return [];
     }
 
     private HashSet<string> GetRecoveryRoots( IReadOnlyList<IncrementalJournalEvent> snapshot )

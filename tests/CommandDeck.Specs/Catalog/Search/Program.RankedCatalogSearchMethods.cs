@@ -100,13 +100,13 @@ public static partial class Program
             True( plan.Any( static step => step.Contains( "SCAN catalog_fts VIRTUAL TABLE", StringComparison.Ordinal ) ),
                 $"ranking scans FTS: {string.Join( " | ", plan )}" );
 
-            True( plan.Any( static step => step.Contains( "SEARCH scoped USING PRIMARY KEY", StringComparison.Ordinal ) ),
+            True( plan.Any( static step => SeeksStableId( step, "scoped" ) ),
                 $"the Home-only scope seeks the item: {string.Join( " | ", plan )}" );
 
             True(
                 !plan.Any( static step => step.Contains( "SEARCH i ", StringComparison.Ordinal ) ||
                                           step.Contains( "SCAN i", StringComparison.Ordinal ) ||
-                                          step.Contains( "catalog_items", StringComparison.Ordinal ) ),
+                                          (step.Contains( "catalog_items", StringComparison.Ordinal ) && !SeeksStableId( step, "scoped" )) ),
                 $"no other catalog item access while ranking: {string.Join( " | ", plan )}" );
 
             True( plan.Any( static step => step.Contains( "SEARCH u USING PRIMARY KEY", StringComparison.Ordinal ) ) );

@@ -5,7 +5,7 @@ using System.Text;
 
 namespace CommandDeck;
 
-internal sealed class IndexPolicyInputs
+internal sealed partial class IndexPolicyInputs
 {
     private const string SymlinkFingerprint = "symlink";
     private const string OversizedFingerprint = "too-large";
@@ -56,6 +56,9 @@ internal sealed class IndexPolicyInputs
         return cached.Names;
     }
 
+    internal bool ControlChangedSinceObservation( string path ) =>
+        _observed.TryGetValue( path, out var stamp ) && !stamp.Directory && ReadBoundedText( path ).Fingerprint != stamp.Fingerprint;
+
     public PolicyText ReadText( string path )
     {
         var version = LinuxMountIdentity.GetVersion( path );
@@ -89,7 +92,8 @@ internal sealed class IndexPolicyInputs
                 .GetOrAdd( path, static _ => new ConcurrentDictionary<string, byte>( StringComparer.Ordinal ) )
                 .TryAdd( scope, 0 ) )
             {
-                Interlocked.Increment( ref _revision );
+                _pruneOrder.Add( (scope, path) );
+                Changed( path );
                 Interlocked.Increment( ref _controlVersion );
             }
 
@@ -107,6 +111,8 @@ internal sealed class IndexPolicyInputs
                 {
                     if ( IsOutsideRegisteredRoots( roots, scope ) && entry.Value.TryRemove( scope, out _ ) )
                     {
+                        _pruneOrder.Remove( (scope, entry.Key) );
+                        Changed( entry.Key );
                         Interlocked.Increment( ref _controlVersion );
                     }
                 }
@@ -117,8 +123,9 @@ internal sealed class IndexPolicyInputs
                     _controlFileOrder.Remove( entry.Key );
                     Interlocked.Increment( ref _controlVersion );
                     _observed.TryRemove( entry.Key, out _ );
+                    _pruneOrder.Remove( (entry.Key, null) );
                     _files.TryRemove( entry.Key, out _ );
-                    Interlocked.Increment( ref _revision );
+                    Changed( entry.Key );
                 }
             }
         }
@@ -238,7 +245,7 @@ internal sealed class IndexPolicyInputs
 
     internal static bool IsDotNetProject( string name ) => Path.GetExtension( name ) is ".csproj" or ".fsproj" or ".vbproj";
 
-    private void Observe( string path, bool directory, string fingerprint )
+    internal void Observe( string path, bool directory, string fingerprint )
     {
         lock ( _observationLock )
         {
@@ -247,12 +254,13 @@ internal sealed class IndexPolicyInputs
                 return;
             }
 
+            _pruneOrder.Add( (path, null) );
             _observed[path] = new PolicyInputStamp( path, directory, fingerprint );
-            Interlocked.Increment( ref _revision );
+            Changed( path );
         }
     }
 
-    private static HashSet<string> ReadMarkers( string directory )
+    private static HashSet<string> ReadMarkers( string directory, bool restoring = false )
     {
         HashSet<string> names = new( StringComparer.Ordinal );
 
@@ -280,6 +288,11 @@ internal sealed class IndexPolicyInputs
         }
         catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
         {
+            if ( restoring )
+            {
+                throw;
+            }
+
             // Traversal reports unavailable directories; incomplete marker discovery
             // never turns an ambiguous user directory into a generated directory.
             names.Clear( );
@@ -378,7 +391,7 @@ internal sealed class IndexPolicyInputs
 
         if ( stamp.Directory )
         {
-            var names = ReadMarkers( stamp.Path );
+            var names = ReadMarkers( stamp.Path, restoring: true );
             CachedMarkers cachedMarkers = new( version, names, MarkerFingerprint( names ) );
             markers[stamp.Path] = cachedMarkers;
 

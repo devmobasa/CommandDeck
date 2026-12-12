@@ -15,7 +15,7 @@ public static partial class Program
             IncrementalEventJournal journal = new( options.Storage.DatabasePath );
             True( journal.Initialize( ) );
             await using IncrementalIndexEngine engine = new( options, files.Exclusions, ApplyAsync,
-                static ( _, _ ) => ValueTask.FromResult( true ), journal );
+                static ( _, _, _ ) => ValueTask.FromResult( true ), journal );
 
             foreach ( var kind in new[] { IncrementalEventKind.Upsert, IncrementalEventKind.Rename } )
             {

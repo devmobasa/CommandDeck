@@ -122,6 +122,11 @@ test never use the developer's own HEY CLI; HEY specs inject their own runner.
 
 Specs place temporary files in a fresh `tmp/` run directory on the checkout's
 filesystem, so SQLite fixtures do not compete for shared `/tmp` tmpfs capacity.
+Each disposable run directory carries a `CACHEDIR.TAG` so a daemon watching
+the checkout can skip the fixture tree even across its nested Git boundary.
+The tag applies only to the owned run directory. Explicit fixture roots below
+it still exercise normal indexing. Set `COMMANDDECK_SPEC_TEMP_ROOT` to choose
+a different parent.
 Use `SpecTemporaryFiles.CreateDirectory` and `SpecTemporaryFiles.PathFor` for
 fixture names. Unix endpoints use `SpecTemporaryFiles.SocketPath` (or `PathFor`
 for `.sock` files) under a private, short `/tmp/cds-*` directory, independent of
@@ -345,9 +350,146 @@ The profile also runs `--native-index-aot` in the spec harness against the
 published daemon. An isolated indexed root receives create, edit, rename and
 delete events, while an excluded subtree stays absent from search. The public
 socket reports watcher readiness, and SIGTERM must finish graceful shutdown.
+The same native fixture restarts the isolated daemon, moves a batch into
+the watched root and saves a bookmark during WAL growth. It edits a file
+twice, updates another, deletes and renames files and adds a late arrival.
+The fixture kills its child before the move becomes visible. After restart
+it checks the bookmark, searches for the final tokens and compares every
+file path and linked FTS body to a clean full rebuild.
 This qualifies native watcher execution without installing the app.
 
 ## Performance
+
+### Index recovery and journal replay
+
+The executable specs use small fixtures by default. For a large Linux replay,
+choose a disposable directory outside all watched roots with room for the files,
+SQLite database and journal. The following example assumes `/tmp` qualifies.
+
+```bash
+export COMMANDDECK_SPEC_TEMP_ROOT="$(mktemp -d /tmp/commanddeck-replay.XXXXXXXX)"
+export COMMANDDECK_REPLAY_FILES=440000
+export COMMANDDECK_REPLAY_EVENTS=50000
+dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "unchanged overflow"
+dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "ordinary journal replay"
+```
+
+The first spec injects loss before and after 100 same-size edits with restored
+timestamps. SQLite triggers count catalog and FTS content changes. The second
+spec replays a durable backlog of unchanged paths after restart and counts
+deletions. Set `COMMANDDECK_REPLAY_EVENTS=200000` for the longer run.
+
+Both report search latency in milliseconds, elapsed time, process resident
+bytes and the change in Linux `/proc/self/io` `wchar` during replay. This
+includes fixture edits and audit triggers. Measure physical writes separately
+on a controlled filesystem. The specs assert correctness regardless of speed.
+
+### Disk-backed publication and recovery
+
+Run the foreground and generation regressions in Release mode.
+
+```bash
+dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "foreground mutations during paced"
+dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "publication handoff"
+dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "paced generation"
+dotnet run --project tests/CommandDeck.Specs -c Release -- --native-index-aot artifacts/publish/linux-x64/commanddeck
+```
+
+The foreground fixtures start another connection after the writer acquires
+the transaction. The writer continues as soon as the save starts. Each test
+checks the response within 500 ms, rapid toggles, cancellation, alias and
+usage state, immediate search visibility and persistence after reopen.
+The handoff fixtures hold a generation transaction while another connection
+changes settings. They verify cancellation, alias conflicts after merge and
+recovery after a forced merge failure with a reset already waiting.
+The generation tests distinguish a first scan, clean restart, folder edit
+and requested rebuild. Oversized rows exercise TEMP spills, wide UTF-8 paths
+and byte estimates for a removal-only batch.
+
+For native timing, use 320 and 900 files of 65,536 bytes on disk and
+2,100 on tmpfs. Start with one already indexed bookmark target. After moving
+the files into the root, issue a protocol save when the WAL has grown by
+1 MB while the old count is still visible. Measure the complete response,
+verify the bookmark after drain and compare with a post-publication save.
+Repeat the 320-file disk case with the files already present before startup,
+then request a full rebuild. Record each phase separately. Use the same
+sampling tail and disk limits as the directory replay below.
+
+In status, compare deltas of `writerWaitMilliseconds`, `writerHeldMilliseconds`
+and `writerPacingMilliseconds`. The latter measures limiter sleep during
+writer ownership. Full scans have separate `generation*` counters and
+`lastGenerationKind`. Staging size counts occupied TEMP pages. Written
+bytes count requests charged by the VFS, including its rounding of scattered
+writes. Scheduled merge counters cover the later maintenance step. Use
+process samples and device counters to assess actual disk behavior.
+
+For a Linux disk replay, set `COMMANDDECK_SPEC_TEMP_ROOT` to a fresh directory
+outside all indexed roots. Check space and inodes before seeding. Use an
+isolated Btrfs volume with headroom for the database, WAL and staging. Point
+`COMMANDDECK_REPLAY_IO` at a separate output directory. Set
+`COMMANDDECK_REPLAY_DEVICE` to the corresponding name under `/sys/block` to
+include device statistics. Leave the enforcement flag unset on shared CI.
+
+```bash
+export COMMANDDECK_REPLAY_ENFORCE=1
+COMMANDDECK_REPLAY_FILES=15000 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "repeated directory churn"
+COMMANDDECK_REPLAY_FILES=15000 COMMANDDECK_REPLAY_LONG_NAMES=1 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "repeated directory churn"
+COMMANDDECK_REPLAY_FILES=440000 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "unchanged overflow"
+COMMANDDECK_PROFILE_PRUNING=1 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "localized policy pruning"
+COMMANDDECK_REPLAY_BODIES=1 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "repeated directory churn"
+COMMANDDECK_PINNED_REPLAY=1 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "checkpoint backlog"
+COMMANDDECK_VERSIONED_FILES=30000 dotnet run --project tests/CommandDeck.Specs -c Release -- --filter "versioned publication"
+```
+
+With the output directory set, the disk replays sample the spec process
+every 100 ms through 60 seconds after drain. JSONL includes PID, timestamps,
+RSS, logical, written and cancelled bytes, host pressure and optional disk
+counters. For churn, the adjacent `.phases` file pairs monotonic stopwatch
+timestamps with cumulative SQLite cache writes and spills and Linux process
+I/O counters at staging, publication, checkpoint and cleanup. Compare counter
+differences within each publication on the same connection. The long-name
+variant appends four copies of `-long-generated-file-name` before `.txt`.
+The churn fixture moves the same directory in and out twice and
+checks complete publication, FTS links and queue drain within 180 seconds per
+move. The gates use decimal MB from Linux `write_bytes` before cancellation,
+with overlapping windows divided by actual elapsed time. The limits are
+50 MB/s over one second, 5 MB/s over 60 seconds for churn, 20 MB/s over
+60 seconds for recovery, under 500 MB per cycle on average and catalog search
+p95 below 100 ms. These are in-process searches. Measure protocol latency and
+provider timeouts separately against an isolated daemon. Device counters
+include unrelated traffic. A tmpfs run only checks logical behavior.
+
+The bodies variant moves 900 files of 65,536 bytes each. Repeat the native
+test with content disabled, a rename inside the root and removal of the old
+bodies. The backlog cases keep a reader open over two 15,000-file changes.
+One releases it and immediately saves a favorite and usage history. The
+other releases it and waits for idle copying. Check the latest
+`remainingCheckpointFrames` and independently inspect
+`PRAGMA wal_checkpoint(NOOP)`. Cumulative frame counters can include multiple
+attempts on the same frames. Include the post-cleanup tail after copying.
+
+The publication visibility specs compare actual ranked order, scores and
+customizations against a separate catalog through staging, the uncommitted
+FTS update, activation and checkpoint. They include Home-only filters,
+short prefixes, negative terms and a file whose item and FTS rowids differ.
+
+The versioned publication experiment uses a separate synthetic SQLite
+schema in the specs. It stages up to 1,000 rows per transaction and switches
+one scope's visible generation. Each generation gets its own FTS index.
+The fixture replays two distinct edits, a deletion and a rename by identity
+and sequence, keeps a later edit pending and resumes interrupted cleanup. Its timings cover
+visibility checks and include cleanup in the write samples. It does not
+exercise daemon ranking, arbitrary overlapping moves or schema upgrades.
+
+For schema 27 comparisons, preserve a stopped disposable schema 26 catalog
+and its index state. Restore a fresh copy at the same path for each binary.
+Record startup and migration I/O separately. During a large move, search
+for an incoming file and save a favorite after publication while indexing
+still has work pending. Check main database growth before and after the
+favorite, then verify the checkpoint after drain. Repeat with an older
+snapshot and verify that the WAL catches up when the reader closes.
+
+### Search
 
 Personalization/search budgets use the opt-in disposable fixture:
 

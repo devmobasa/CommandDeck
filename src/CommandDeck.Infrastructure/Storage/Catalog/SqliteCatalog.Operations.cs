@@ -26,6 +26,10 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        // The WAL reader sees one published generation even if indexing commits
+        // between counts. Commands created by the connection join its transaction.
+        using var snapshot = connection.BeginTransaction( deferred: true );
+        var stats = await GetStatsAsync( connection, cancellationToken ).ConfigureAwait( false );
         (var sourceCounts, var sourceCountsTruncated) = await ReadDimensionCountsAsync( connection, "source_id", cancellationToken )
             .ConfigureAwait( false );
 
@@ -41,13 +45,12 @@ public sealed partial class SqliteCatalog
 
         return new CatalogInspection
         {
-            Stats = await GetStatsAsync( cancellationToken )
-                .ConfigureAwait( false ),
+            Stats = stats,
             SourceCounts = sourceCounts,
             KindCounts = kindCounts,
             SourceCountsTruncated = sourceCountsTruncated,
             KindCountsTruncated = kindCountsTruncated,
-            RebuildRequired = await RequiresReindexAsync( cancellationToken )
+            RebuildRequired = await RequiresReindexAsync( connection, cancellationToken )
                 .ConfigureAwait( false ),
             FailedItemCount = failed,
             StaleItemCount = stale,
@@ -145,6 +148,43 @@ public sealed partial class SqliteCatalog
         return MaintenanceResult( CatalogOperationNames.Integrity, succeeded, affectedItemCount: 0, bytesBefore, rebuildRequired, messages );
     }
 
+    private long _searchRevision;
+    internal long SearchRevision => Interlocked.Read( ref _searchRevision );
+
+    internal async ValueTask MergeSearchSegmentsAsync( CancellationToken token )
+    {
+        await using var connection = await OpenAsync( token ).ConfigureAwait( false );
+        // Limit the scheduled merge to roughly 128 FTS pages. A full
+        // optimization and database rewrite remain explicit user operations.
+        using var interrupt = InterruptOnCancellation( connection, token );
+        using var command = connection.CreateCommand( );
+        command.CommandText = """
+            INSERT INTO catalog_fts(catalog_fts, rank) VALUES('merge', 128);
+            PRAGMA optimize;
+            """;
+        var started = Environment.TickCount64;
+        var charged = _writeWindow.Charged;
+        try
+        {
+            token.ThrowIfCancellationRequested( );
+            using var limit = _writeWindow.Enter( );
+            command.ExecuteNonQuery( );
+        }
+        catch ( SqliteException error ) when ( WasInterrupted( error, token ) )
+        {
+            throw new OperationCanceledException( "The scheduled merge was cancelled.", error, token );
+        }
+
+        lock ( _metricsLock )
+        {
+            _publication = _publication with
+            {
+                ScheduledMergeMilliseconds = _publication.ScheduledMergeMilliseconds + Environment.TickCount64 - started,
+                ScheduledMergeBytes = _publication.ScheduledMergeBytes + _writeWindow.Charged - charged
+            };
+        }
+    }
+
     public async ValueTask<CatalogMaintenanceResult> OptimizeAsync( CancellationToken cancellationToken )
     {
         await InitializeAsync( cancellationToken )
@@ -173,8 +213,7 @@ public sealed partial class SqliteCatalog
 
             // VACUUM writes the rewritten database through the WAL; the database
             // file shrinks and the WAL gives its space back only at a checkpoint.
-            await TruncateWriteAheadLogAsync( connection, CancellationToken.None )
-                .ConfigureAwait( false );
+            TruncateWriteAheadLog( connection );
 
             message = "FTS indexes optimized, query planner statistics refreshed, and database vacuumed " + $"({freePages} of {totalPages} pages were free).";
         }
@@ -325,7 +364,7 @@ public sealed partial class SqliteCatalog
         await using ( var count = connection.CreateCommand( ) )
         {
             count.Transaction = transaction;
-            count.CommandText = "SELECT COUNT(*) FROM catalog_items;";
+            count.CommandText = "SELECT COALESCE(SUM(item_count), 0) FROM catalog_counts;";
 
             itemCount = Convert.ToInt64( await count
                 .ExecuteScalarAsync( cancellationToken )
@@ -334,9 +373,9 @@ public sealed partial class SqliteCatalog
 
         ForgetPublishedDiagnostics( );
 
-        await ExecuteInterruptibleAsync( connection, transaction, """
-                                                             DELETE FROM catalog_fts;
-                                                             DELETE FROM catalog_items;
+        await ExecuteInterruptibleAsync( connection, transaction, $"""
+                                                             {RecreateCatalogFtsSql}
+                                                             {ClearCatalogItemsSql}
                                                              DELETE FROM index_exclusion_diagnostics;
                                                              DELETE FROM index_work_items;
                                                              INSERT INTO catalog_state(key, value)
@@ -355,22 +394,17 @@ public sealed partial class SqliteCatalog
         ] );
     }
 
-    private static async ValueTask<(List<CatalogDimensionCount> Counts, bool Truncated)> ReadDimensionCountsAsync( SqliteConnection connection, string column,
-        CancellationToken cancellationToken )
+    private static async ValueTask<(List<CatalogDimensionCount> Counts, bool Truncated)> ReadDimensionCountsAsync( SqliteConnection connection,
+        string dimension, CancellationToken cancellationToken )
     {
         await using var command = connection.CreateCommand( );
 
         command.CommandText = $"""
-                               SELECT bounded_id, SUM(item_count)
-                                 FROM (
-                                       SELECT substr({column}, 1, $maximum_id_characters) AS bounded_id,
-                                              COUNT(*) AS item_count
-                                         FROM catalog_items
-                                        GROUP BY {column}
-                                      )
-                                GROUP BY bounded_id
-                                ORDER BY bounded_id COLLATE NOCASE
-                                LIMIT $maximum_counts_plus_one;
+                               SELECT substr({dimension}, 1, $maximum_id_characters) AS bounded_id, SUM(item_count)
+                               FROM catalog_counts
+                               GROUP BY bounded_id
+                               ORDER BY bounded_id COLLATE NOCASE
+                               LIMIT $maximum_counts_plus_one;
                                """;
 
         command.Parameters.AddWithValue( "$maximum_id_characters", MaximumInspectionDimensionIdCharacters );

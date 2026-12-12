@@ -20,39 +20,35 @@ public sealed partial class SqliteCatalog
 
     private const string CatalogSearchColumns = "stable_id, kind, source_id, title, subtitle, path, body, config_keys";
 
-    // A stage by change also records which change of a batch each item belongs
-    // to, and holds a stable ID once per change.
+    // Path changes can reuse an existing search row for metadata-only changes.
     private static string CreateRowStageSql( string itemTable, string searchTable, bool byChange ) => $"""
-                                                                                                       CREATE TEMP TABLE {itemTable} AS
-                                                                                                           SELECT {CatalogItemColumns}{(byChange ? ", 0 AS change_index" : string.Empty)}
-                                                                                                           FROM main.catalog_items WHERE 0;
-                                                                                                       CREATE UNIQUE INDEX temp.ix_{itemTable}_stable_id
-                                                                                                           ON {itemTable}({(byChange ? "change_index, " : string.Empty)}stable_id);
-                                                                                                       CREATE TEMP TABLE {searchTable} AS
-                                                                                                           SELECT {CatalogSearchColumns}
-                                                                                                           FROM main.catalog_fts WHERE 0;
-                                                                                                       """;
+        CREATE TEMP TABLE {itemTable} AS
+            SELECT {CatalogItemColumns}{(byChange ? ", NULL AS existing_search" : string.Empty)}
+            FROM main.catalog_items WHERE 0;
+        {(byChange ? StageIdentityIndex( itemTable ) : string.Empty)}
+        CREATE TEMP TABLE {searchTable} AS
+            SELECT {CatalogSearchColumns}
+            FROM main.catalog_fts WHERE 0;
+        """;
 
-    // Copies staged rows into the published tables: catalog rows in primary-key
-    // order, search rows by stage number. Published search rowids are the stage
-    // numbers plus searchBase, when given; the filters select part of the stage.
-    private static string CopyStagedRowsSql( string itemTable, string searchTable, string? searchBase = null, string? itemFilter = null,
-        string? searchFilter = null )
+    private static string StageIdentityIndex( string table ) =>
+        $"CREATE UNIQUE INDEX temp.ix_{table}_stable_id ON {table}(stable_id);";
+
+    private static string CopyStagedRowsSql( string itemTable, string searchTable ) => $"""
+        INSERT INTO catalog_items({CatalogItemColumns})
+        SELECT {CatalogItemColumns} FROM temp.{itemTable} ORDER BY stable_id;
+        INSERT INTO catalog_fts(rowid, {CatalogSearchColumns})
+        SELECT rowid, {CatalogSearchColumns} FROM temp.{searchTable} ORDER BY rowid;
+        """;
+
+    // A row larger than the private batch is indivisible. The VFS limits
+    // actual TEMP writes even in that case, or when metadata was underestimated.
+    internal static long StageEstimate( IndexedItem item, bool search )
     {
-        var offset = searchBase is null ? string.Empty : $" + {searchBase}";
-
-        return $"""
-                INSERT INTO catalog_items({CatalogItemColumns})
-                SELECT {CatalogItemFields}, fts_rowid{offset}
-                FROM temp.{itemTable}
-                {(itemFilter is null ? string.Empty : $"WHERE {itemFilter}")}
-                ORDER BY stable_id;
-                INSERT INTO catalog_fts(rowid, {CatalogSearchColumns})
-                SELECT rowid{offset}, {CatalogSearchColumns}
-                FROM temp.{searchTable}
-                {(searchFilter is null ? string.Empty : $"WHERE {searchFilter}")}
-                ORDER BY rowid;
-                """;
+        static long Bytes( string? text ) => text is null ? 0 : System.Text.Encoding.UTF8.GetByteCount( text );
+        var metadata = Bytes( item.StableId ) + Bytes( item.Title ) + Bytes( item.Path ) + Bytes( item.Subtitle );
+        return Math.Max( 1024, 192 + Bytes( item.PayloadJson ) + metadata * (search ? 2 : 1) ) +
+            (search ? Bytes( item.Body ) + Bytes( item.ConfigKeys ) : 0);
     }
 
     private sealed class RowStager : IAsyncDisposable
@@ -74,15 +70,6 @@ public sealed partial class SqliteCatalog
             private set;
         }
 
-        // The change that staged items belong to, in a stage by change.
-        public int ChangeIndex
-        {
-            get;
-            set;
-        }
-
-        // In a stage by change, an item whose stable ID its change already
-        // staged is skipped. Otherwise it fails, as a duplicate row would.
         public static async ValueTask<RowStager> CreateAsync( SqliteConnection connection, string itemTable, string searchTable, bool byChange,
             CancellationToken cancellationToken )
         {
@@ -90,12 +77,12 @@ public sealed partial class SqliteCatalog
 
             insertItem.CommandText = $"""
                                       INSERT {(byChange ? "OR IGNORE " : string.Empty)}INTO temp.{itemTable}(
-                                          {CatalogItemColumns}{(byChange ? ", change_index" : string.Empty)})
+                                          {CatalogItemColumns}{(byChange ? ", existing_search" : string.Empty)})
                                       VALUES(
                                           $stable_id, $kind, $title, $subtitle, $path, $icon, $payload_json,
                                           $size_bytes, $modified_unix_ms, $provider_id, $startup_wm_class, $source_id,
                                           $extractor_version, $index_policy_json, $title_in_search, $metadata_in_search,
-                                          $fts_rowid{(byChange ? ", $change_index" : string.Empty)});
+                                          $fts_rowid{(byChange ? ", $existing_search" : string.Empty)});
                                       """;
 
             AddParameters( insertItem, "$stable_id", "$kind", "$title", "$subtitle", "$path",
@@ -104,7 +91,7 @@ public sealed partial class SqliteCatalog
 
             if ( byChange )
             {
-                AddParameters( insertItem, "$change_index" );
+                AddParameters( insertItem, "$existing_search" );
             }
 
             await insertItem
@@ -130,8 +117,14 @@ public sealed partial class SqliteCatalog
             return new RowStager( insertItem, insertSearch, byChange );
         }
 
+        public void SetTransaction( SqliteTransaction? transaction )
+        {
+            _insertItem.Transaction = transaction;
+            _insertSearch.Transaction = transaction;
+        }
+
         // Returns false for a skipped duplicate.
-        public async ValueTask<bool> StageAsync( IndexedItem item, CancellationToken cancellationToken )
+        public bool Stage( IndexedItem item, CatalogWriteVfs.Window? window, long? existingSearch, CancellationToken cancellationToken )
         {
             var number = Count + 1;
             BindItem( _insertItem, item );
@@ -139,23 +132,28 @@ public sealed partial class SqliteCatalog
 
             if ( _byChange )
             {
-                _insertItem.Parameters["$change_index"].Value = ChangeIndex;
+                _insertItem.Parameters["$existing_search"].Value = ( object? ) existingSearch ?? DBNull.Value;
             }
 
-            if ( await _insertItem
-                     .ExecuteNonQueryAsync( cancellationToken )
-                     .ConfigureAwait( false ) ==
-                 0 )
+            cancellationToken.ThrowIfCancellationRequested( );
+            using var scope = window is null ? default : window.Enter( );
+            if ( _insertItem.ExecuteNonQuery( ) == 0 )
             {
                 return false;
+            }
+
+            if ( existingSearch is not null )
+            {
+                Count = number;
+
+                return true;
             }
 
             BindFts( _insertSearch, item );
             _insertSearch.Parameters["$fts_rowid"].Value = number;
 
-            await _insertSearch
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
+            cancellationToken.ThrowIfCancellationRequested( );
+            _insertSearch.ExecuteNonQuery( );
 
             Count = number;
 

@@ -27,7 +27,7 @@ public static partial class Program
                 applied.TrySetResult( );
 
                 return ValueTask.FromResult( true );
-            }, async ( _, token ) =>
+            }, async ( _, _, token ) =>
             {
                 reconciling.TrySetResult( );
                 await scanPublished.Task.WaitAsync( token );
@@ -76,7 +76,7 @@ public static partial class Program
                 applied++;
 
                 return ValueTask.FromResult( true );
-            }, ( _, _ ) =>
+            }, ( _, _, _ ) =>
             {
                 reconciliations++;
 

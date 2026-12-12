@@ -99,6 +99,7 @@ internal sealed partial class IncrementalIndexEngine
 
             if ( OperatingSystem.IsLinux( ) )
             {
+                Interlocked.Increment( ref _watcherRestarts );
                 _watchLoop?.Dispose( );
                 _watchLoop = null;
                 List<InotifyTreeWatcher> retained = [];
@@ -159,7 +160,7 @@ internal sealed partial class IncrementalIndexEngine
             }
         }
 
-        RefreshPolicyWatchers( );
+        RefreshPolicyWatchers( token: cancellationToken );
         PersistRootStates( );
 
         return targetsChanged;
@@ -246,6 +247,9 @@ internal sealed partial class IncrementalIndexEngine
         }
     }
 
+    internal void ReportUnavailableResume( string path ) =>
+        MarkUnwatched( path, Directory.Exists( path ) ? "The index root could not be resolved." : MissingRootError );
+
     private void MarkUnwatched( string path, string error )
     {
         lock ( _statusLock )
@@ -272,21 +276,13 @@ internal sealed partial class IncrementalIndexEngine
 
     private void ScheduleRetry( CancellationToken cancellationToken )
     {
-        _ = Task.Run( async ( ) =>
+        if ( !cancellationToken.IsCancellationRequested )
         {
-            try
-            {
-                await Task
-                    .Delay( WatcherRestoreDelayMilliseconds, cancellationToken )
-                    .ConfigureAwait( false );
-
-                Signal( );
-            }
-            catch ( OperationCanceledException )
-            {
-                // Normal shutdown.
-            }
-        }, CancellationToken.None );
+            _retries++;
+            _consecutiveFailures = Math.Min( 6, _consecutiveFailures + 1 );
+            _retryAfter = Environment.TickCount64 + (WatcherRestoreDelayMilliseconds << (_consecutiveFailures - 1));
+            Signal( );
+        }
     }
 
     private void Signal( )
@@ -329,6 +325,9 @@ internal sealed partial class IncrementalIndexEngine
             get;
             set;
         }
+
+        public bool Resuming { get; set; }
+        public bool DirtyPersisted { get; set; }
 
         public long PendingEventCount
         {
@@ -494,6 +493,7 @@ internal sealed partial class IncrementalIndexEngine
         {
             Paused = previous?.Paused == true,
             PendingEventCount = previous?.PendingEventCount ?? 0,
+            DirtyPersisted = previous?.PendingEventCount > 0,
             IndexedItemCount = previous?.IndexedItemCount ?? 0,
             LastSuccessAt = GetLastSuccessTime( previous ),
             LastError = previous?.LastError

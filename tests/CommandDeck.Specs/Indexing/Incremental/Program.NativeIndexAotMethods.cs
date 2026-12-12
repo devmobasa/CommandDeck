@@ -123,6 +123,7 @@ public static partial class Program
             await Task.WhenAll( output, errors );
 
             Console.WriteLine( "PASS Native AOT index watcher create/edit/rename/delete, exclusion and graceful shutdown" );
+            await NativePublicationRestartAsync( start, socket, root, documents );
 
             return 0;
 

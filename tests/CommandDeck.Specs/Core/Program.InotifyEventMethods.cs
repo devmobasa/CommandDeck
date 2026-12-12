@@ -61,6 +61,8 @@ public static partial class Program
                 (system.WatchOf( Path.Combine( root, "b" ) ), InotifyCreated | InotifyIsDirectory, 0u, "node_modules") ) );
 
             Equal( $"Delete {root}/a; Upsert {root}/c; Upsert {root}/b/node_modules", string.Join( "; ", sink.Take( ) ) );
+            Equal( "b, c, root", string.Join( ", ", system.WatchedRelativePaths( root ) ) );
+            watcher.Refresh( Path.Combine( root, "c" ) );
             Equal( "b, c, c/inner, root", string.Join( ", ", system.WatchedRelativePaths( root ) ) );
             Equal( "b, c, c/inner, root", string.Join( ", ", SnapshotRelativeWatchPaths( root, watcher ) ) );
 

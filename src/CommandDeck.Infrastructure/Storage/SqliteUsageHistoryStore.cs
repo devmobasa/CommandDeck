@@ -8,6 +8,7 @@ namespace CommandDeck;
 internal sealed partial class SqliteUsageHistoryStore(
     Func<CancellationToken, ValueTask> initialize,
     Func<CancellationToken, ValueTask<SqliteConnection>> open,
+    Func<CancellationToken, ValueTask<SqliteConnection>> read,
     Func<CancellationToken, ValueTask<IReadOnlyList<FilterAlias>>> filterAliases,
     Func<ContributionRegistrySnapshot> contributions,
     TimeProvider timeProvider,

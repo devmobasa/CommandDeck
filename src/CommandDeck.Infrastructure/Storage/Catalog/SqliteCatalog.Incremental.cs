@@ -5,7 +5,7 @@ namespace CommandDeck;
 public sealed partial class SqliteCatalog
 {
     // The unary plus keeps the planner off the low-selectivity source index, so
-    // both statements find the changed rows through ix_catalog_items_path.
+    // the comparison finds the changed rows through ix_catalog_items_path.
     private const string ChangedPathRowsPredicate = """
                                                     +source_id IN ($files_source_id, $configuration_source_id)
                                                       AND (path = $path OR (
@@ -14,110 +14,21 @@ public sealed partial class SqliteCatalog
                                                       ))
                                                     """;
 
-    public async ValueTask ApplyPathChangesAsync( IReadOnlyList<IndexedPathChange> changes, CancellationToken cancellationToken )
+    public ValueTask ApplyPathChangesAsync( IReadOnlyList<IndexedPathChange> changes, CancellationToken cancellationToken )
     {
         ArgumentNullException.ThrowIfNull( changes );
 
-        if ( changes.Count == 0 )
-        {
-            return;
-        }
-
-        await InitializeAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var connection = await OpenAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        // Removing a large directory's descendants is one statement; shutdown
-        // interrupts it instead of waiting it out.
-        using var interrupt = InterruptOnCancellation( connection, cancellationToken );
-
-        try
-        {
-            await ApplyPathChangesAsync( connection, changes, cancellationToken )
-                .ConfigureAwait( false );
-        }
-        catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
-        {
-            throw new OperationCanceledException( "The catalog update was cancelled.", exception, cancellationToken );
-        }
+        return ApplyMaterializedAsync( changes, cancellationToken );
     }
 
-    private static async ValueTask ApplyPathChangesAsync( SqliteConnection connection, IReadOnlyList<IndexedPathChange> changes,
-        CancellationToken cancellationToken )
+    private async ValueTask ApplyMaterializedAsync( IReadOnlyList<IndexedPathChange> changes, CancellationToken cancellationToken )
     {
-        await using var transaction = ( SqliteTransaction ) await connection
-            .BeginTransactionAsync( cancellationToken )
-            .ConfigureAwait( false );
+        // Offline reconciliation, stale-path cleanup and extractor refreshes
+        // supply materialized batches. Share the watcher's write schedule.
+        var streams = changes.Select( static change =>
+            new StagedPathChange( change.Path, change.RemoveDescendants, change.Items.ToAsyncEnumerable( ), Background: true ) ).ToArray( );
 
-        await using var removeFts = CreateRemovePathSearchRowsCommand( connection );
-        removeFts.Transaction = transaction;
-
-        await removeFts
-            .PrepareAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var removeItems = CreateRemovePathItemsCommand( connection );
-        removeItems.Transaction = transaction;
-
-        await removeItems
-            .PrepareAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var insertFts = CreateInsertSearchRowCommand( connection );
-        insertFts.Transaction = transaction;
-
-        await insertFts
-            .PrepareAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var insertItem = CreateInsertItemCommand( connection );
-        insertItem.Transaction = transaction;
-
-        await insertItem
-            .PrepareAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        foreach ( var change in changes )
-        {
-            var pathPrefix = PathPrefix( change.Path );
-            BindPathRemoval( removeFts, change, pathPrefix );
-
-            await removeFts
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-
-            BindPathRemoval( removeItems, change, pathPrefix );
-
-            await removeItems
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-
-            foreach ( var item in change.Items )
-            {
-                if ( IsOutsidePathChange( item.Path, change.Path, change.RemoveDescendants, pathPrefix ) )
-                {
-                    throw new InvalidOperationException( "An incremental catalog item must belong to its path change." );
-                }
-
-                BindFts( insertFts, item );
-
-                await insertFts
-                    .ExecuteNonQueryAsync( cancellationToken )
-                    .ConfigureAwait( false );
-
-                BindItem( insertItem, item );
-
-                await insertItem
-                    .ExecuteNonQueryAsync( cancellationToken )
-                    .ConfigureAwait( false );
-            }
-        }
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
+        await (( IStagedPathChangeStore ) this).ReplacePathsAsync( streams, cancellationToken ).ConfigureAwait( false );
     }
 
     private static bool IsOutsidePathChange( string? itemPath, string changedPath, bool removeDescendants, string pathPrefix )
@@ -189,6 +100,7 @@ public sealed partial class SqliteCatalog
             .CommitAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        Interlocked.Increment( ref _searchRevision );
         await InvalidateFileHandlersAsync( )
             .ConfigureAwait( false );
     }
@@ -236,32 +148,10 @@ public sealed partial class SqliteCatalog
         return command;
     }
 
-    internal static SqliteCommand CreateRemovePathSearchRowsCommand( SqliteConnection connection )
+    internal static SqliteCommand CreatePathCandidatesCommand( SqliteConnection connection )
     {
         var command = connection.CreateCommand( );
-
-        command.CommandText = $"""
-                               DELETE FROM catalog_fts
-                               WHERE rowid IN (
-                                   SELECT fts_rowid FROM catalog_items
-                                   WHERE {ChangedPathRowsPredicate}
-                               );
-                               """;
-
-        AddPathRemovalParameters( command );
-
-        return command;
-    }
-
-    internal static SqliteCommand CreateRemovePathItemsCommand( SqliteConnection connection )
-    {
-        var command = connection.CreateCommand( );
-
-        command.CommandText = $"""
-                               DELETE FROM catalog_items
-                               WHERE {ChangedPathRowsPredicate};
-                               """;
-
+        command.CommandText = $"SELECT fts_rowid, stable_id, path FROM catalog_items WHERE {ChangedPathRowsPredicate};";
         AddPathRemovalParameters( command );
 
         return command;

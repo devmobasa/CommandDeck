@@ -116,7 +116,7 @@ public sealed partial class SqliteCatalog
             return [];
         }
 
-        return System.Text.Json.JsonSerializer.Deserialize( json, CommandDeckJsonContext.Default.ListIndexFieldPolicy ) ?? [];
+        return System.Text.Json.JsonSerializer.Deserialize( CatalogPolicyStorage.Expand( json ), CommandDeckJsonContext.Default.ListIndexFieldPolicy ) ?? [];
     }
 
     private static RankingExplanation BuildCatalogRanking( string[] marks, string resultKind, double lexicalScore, double frecencyBoost, double finalScore,

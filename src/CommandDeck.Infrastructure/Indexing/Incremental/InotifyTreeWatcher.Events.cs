@@ -184,7 +184,9 @@ internal sealed partial class InotifyTreeWatcher
         var child = directory is null ? null : AdmitChild( directory, Path.Join( parentPath, name ) );
         if ( child is not null )
         {
-            AddTree( child.Value.Directory, parent, child.Value.Name, child.Value.CanonicalOverride, CancellationToken.None );
+            // Admit the immediate directory. Its durable upsert causes the
+            // worker to refresh descendants before scanning their final state.
+            WatchDirectory( new PendingWatch( child.Value.Directory, parent, child.Value.Name, child.Value.CanonicalOverride ), [] );
         }
     }
 

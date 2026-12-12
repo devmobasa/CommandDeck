@@ -13,4 +13,5 @@ internal interface IStagedPathChangeStore
     ValueTask<long> ReplacePathsAsync( IReadOnlyList<StagedPathChange> changes, CancellationToken cancellationToken );
 }
 
-internal sealed record StagedPathChange( string Path, bool RemoveDescendants, IAsyncEnumerable<IndexedItem> Items );
+internal sealed record StagedPathChange( string Path, bool RemoveDescendants, IAsyncEnumerable<IndexedItem> Items,
+    Func<string, bool>? Preserve = null, bool ScanDirectory = false, bool Background = false, bool Recovery = false );

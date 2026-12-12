@@ -80,6 +80,8 @@ public static partial class Program
                 .WaitAsync( TimeSpan.FromSeconds( 5 ) );
 
             True( !await reopened.RequiresReindexAsync( default ) );
+            Equal( 1L, reopened.Publication.Generations );
+            Equal( "automatic", reopened.Publication.LastGenerationKind );
             Equal( 0, (await SearchAsync( reopened, "revokedbeforecompletion" )).Count );
             Equal( 1, (await SearchAsync( reopened, "recovery bravo" )).Count );
             Equal( 0, (await SearchAsync( reopened, "recovery alpha" )).Count );

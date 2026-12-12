@@ -121,16 +121,21 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        return await GetStatsAsync( connection, cancellationToken ).ConfigureAwait( false );
+    }
+
+    private async ValueTask<CatalogStats> GetStatsAsync( SqliteConnection connection, CancellationToken cancellationToken )
+    {
         await using var command = connection.CreateCommand( );
 
         command.CommandText = """
                               SELECT
-                                  COUNT(*),
-                                  SUM(CASE WHEN kind = 'file' THEN 1 ELSE 0 END),
-                                  SUM(CASE WHEN kind = 'configuration' THEN 1 ELSE 0 END),
-                                  SUM(CASE WHEN kind = 'application' THEN 1 ELSE 0 END),
+                                  SUM(item_count),
+                                  SUM(CASE WHEN kind = 'file' THEN item_count ELSE 0 END),
+                                  SUM(CASE WHEN kind = 'configuration' THEN item_count ELSE 0 END),
+                                  SUM(CASE WHEN kind = 'application' THEN item_count ELSE 0 END),
                                   (SELECT COUNT(*) FROM invocation_events)
-                              FROM catalog_items;
+                              FROM catalog_counts;
                               """;
 
         await using var reader = await command

@@ -11,6 +11,7 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
     private const int MaximumPatterns = 16_384;
     private const int MaximumPatternCharacters = 1024;
     private readonly ConcurrentDictionary<string, CachedRules> _rules = new( StringComparer.Ordinal );
+    public void Forget( string file ) => _rules.TryRemove( file, out _ );
 
     // root is the indexed root that holds path, when there is one: the folders
     // above it are not watched, so their missing ignore files stay registered.

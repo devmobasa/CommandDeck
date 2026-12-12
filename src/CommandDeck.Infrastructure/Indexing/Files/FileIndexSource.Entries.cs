@@ -96,7 +96,7 @@ public sealed partial class FileIndexSource
 
         if ( !LinuxMountIdentity.TryGetEntry( entry, out var status ) )
         {
-            return EntryDecision.Excluded( PathBoundaryExclusion );
+            return EntryDecision.Failed( entry );
         }
 
         if ( status.SymbolicLink )
@@ -112,6 +112,11 @@ public sealed partial class FileIndexSource
         var exclusion = Exclusions.MatchChild( directory, entry, status.Directory, out var child );
         if ( exclusion is not null )
         {
+            if ( status.Directory && exclusion.Reason != IndexExclusionReasons.IgnoreRulesUnavailable )
+            {
+                _excludedDirectories.Add( entry );
+            }
+
             return EntryDecision.Excluded( exclusion );
         }
 

@@ -4,6 +4,11 @@ public static partial class Program
 {
     private static async Task RunCatalogRegistrationsAsync( )
     {
+        Run( "rowid catalog default policies round trip", CatalogDefaultPoliciesRoundTrip );
+        await RunAsync( "rowid catalog upgrade rolls back on disk full and preserves stable identity", CatalogRowIdUpgradeAsync );
+        await RunAsync( "catalog counts follow publication and migration", CatalogCountsFollowPublicationAsync );
+        await RunAsync( "large catalog prefix respects visibility and uses title index", LargeCatalogPrefixRespectsVisibilityAsync );
+        await RunAsync( "large catalog prefix includes frequent matches and diverse titles", ShortPrefixIncludesFrequentMatchesAsync );
         await RunAsync( "indexed folder store persists options export and reset", IndexedFolderStorePersistsOptionsAndResetAsync );
         await RunAsync( "quicklinks alias lookup work is independent of unrelated catalog rows", QuicklinkAliasLookupWorkIsBoundedAsync );
         await RunAsync( "quicklinks aliases respect filtered and disabled sources", QuicklinkAliasesRespectSourceEligibilityAsync );

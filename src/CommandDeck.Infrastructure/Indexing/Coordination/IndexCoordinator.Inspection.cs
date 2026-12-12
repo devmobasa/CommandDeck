@@ -11,16 +11,17 @@ public sealed partial class IndexCoordinator
 
     public async ValueTask<CatalogInspection> InspectAsync( int workItemOffset, int workItemLimit, CancellationToken cancellationToken )
     {
+        ObjectDisposedException.ThrowIf( _disposed, this );
         var boundedOffset = Math.Max( 0, workItemOffset );
         var boundedLimit = Math.Clamp( workItemLimit, 1, MaximumInspectionWorkItems );
         var live = _incremental.GetWorkItemsSnapshot( );
         if ( IsEmptyLiveInspection( live ) )
         {
-            return await RunExclusiveAsync( token => _catalogOperations.InspectAsync( boundedOffset, boundedLimit, token ), cancellationToken )
+            return await _catalogOperations.InspectAsync( boundedOffset, boundedLimit, cancellationToken )
                 .ConfigureAwait( false );
         }
 
-        var stored = await RunExclusiveAsync( token => _catalogOperations.InspectAsync( 0, MaximumInspectionWorkItems, token ), cancellationToken )
+        var stored = await _catalogOperations.InspectAsync( 0, MaximumInspectionWorkItems, cancellationToken )
             .ConfigureAwait( false );
 
         List<IndexWorkItem> merged = [.. stored.WorkItems];

@@ -28,17 +28,22 @@ internal sealed partial class IncrementalIndexEngine
 
     private void Record( IncrementalEventKind kind, string path, string? oldPath )
     {
-        if ( kind != IncrementalEventKind.Overflow )
+        Interlocked.Increment( ref _received );
+        if ( kind == IncrementalEventKind.Overflow )
+        {
+            Interlocked.Increment( ref _lost );
+        }
+        else
         {
             // A rule change in a repository names every folder below it; the
             // outermost ones cover the rest, so only they are journaled and watched again.
             var scopes = CollapseNestedScopes( GetRuleChangeScopes( path, oldPath ) );
             if ( scopes.Length > 0 )
             {
+                Interlocked.Increment( ref _policyChanges );
                 foreach ( var scope in scopes )
                 {
                     RecordAccepted( IncrementalEventKind.PolicyChanged, scope, null );
-                    RefreshWatchedScope( scope );
                 }
 
                 // Refreshing the old rule scope does not index a rename's new
@@ -82,11 +87,17 @@ internal sealed partial class IncrementalIndexEngine
         lock ( _statusLock )
         {
             var root = FindRoot( path );
-            if ( root?.Paused == true )
+            if ( root is { Paused: true, Resuming: false } )
             {
                 root.PendingEventCount++;
                 _lastEventAt = DateTimeOffset.UtcNow;
-                PersistRootStatesUnderLock( );
+                // The first dirty indication must survive a crash. A resume
+                // always walks the root, so subsequent counts can stay live.
+                if ( !root.DirtyPersisted )
+                {
+                    PersistRootStatesUnderLock( );
+                    root.DirtyPersisted = true;
+                }
 
                 return;
             }
@@ -122,12 +133,26 @@ internal sealed partial class IncrementalIndexEngine
             await DebounceAsync( cancellationToken )
                 .ConfigureAwait( false );
 
+            var delay = _retryAfter - Environment.TickCount64;
+            if ( delay > 0 )
+            {
+                await Task.Delay( TimeSpan.FromMilliseconds( delay ), cancellationToken ).ConfigureAwait( false );
+            }
+
             CommitJournalWindow( );
             var batch = CapturePendingBatch( );
             if ( batch is not null )
             {
-                await ProcessPendingAsync( batch, cancellationToken )
-                    .ConfigureAwait( false );
+                try
+                {
+                    await ProcessPendingAsync( batch, cancellationToken ).ConfigureAwait( false );
+                }
+                catch ( OperationCanceledException ) when ( cancellationToken.IsCancellationRequested )
+                {
+                    _cancellations++;
+
+                    throw;
+                }
             }
         }
     }
@@ -178,8 +203,7 @@ internal sealed partial class IncrementalIndexEngine
     internal PendingIndexBatch? CapturePendingBatch( )
     {
         var batchLimit = Math.Clamp( _options.IncrementalEventBatchLimit, MinimumBatchLimit, MaximumBatchLimit );
-        var pending = _journal.ReadPending( batchLimit );
-        _maximumObservedBatchCount = Math.Max( _maximumObservedBatchCount, pending.Count );
+        var pending = _journal.ReadPending( Math.Min( batchLimit, _budget?.BatchLimit ?? batchLimit ) );
         bool mustReconcile;
 
         lock ( _statusLock )
@@ -202,6 +226,13 @@ internal sealed partial class IncrementalIndexEngine
             mustReconcile = true;
         }
 
+        if ( !mustReconcile && _budget is not null )
+        {
+            pending = IndexWriteBudget.LimitPayload( pending, _options.MaximumExtractedBytes );
+        }
+
+        _maximumObservedBatchCount = Math.Max( _maximumObservedBatchCount, pending.Count );
+
         return new PendingIndexBatch( pending, mustReconcile );
     }
 
@@ -222,10 +253,48 @@ internal sealed partial class IncrementalIndexEngine
             return;
         }
 
+        try
+        {
+            var paths = PlanChanges( pending, cancellationToken );
+            var applied = await _applyPaths( paths, cancellationToken )
+                .ConfigureAwait( false );
+
+            if ( !applied )
+            {
+                ScheduleRetry( cancellationToken );
+
+                return;
+            }
+
+            // The applied batch already saved the policy state under the catalog gate.
+            _journal.AdvanceCheckpoint( pending[^1].Sequence, ContentExtractor.ExtractorVersion );
+
+            lock ( _statusLock )
+            {
+                RecordApplied( pending.Count, paths.Length );
+                _lastSuccessAt = DateTimeOffset.UtcNow;
+                _lastError = null;
+            }
+        }
+        catch ( Exception exception ) when ( exception is not OperationCanceledException )
+        {
+            SetError( exception.Message );
+            ScheduleRetry( cancellationToken );
+        }
+
+        if ( _journal.PendingCount > 0 )
+        {
+            Signal( );
+        }
+    }
+
+    private IncrementalPathRequest[] PlanChanges( IReadOnlyList<IncrementalJournalEvent> pending, CancellationToken token, string[]? covered = null )
+    {
         Dictionary<string, bool> paths = new( StringComparer.Ordinal );
 
         foreach ( var change in pending )
         {
+            token.ThrowIfCancellationRequested( );
             switch ( change.Kind )
             {
                 case IncrementalEventKind.Upsert:
@@ -249,37 +318,32 @@ internal sealed partial class IncrementalIndexEngine
             }
         }
 
-        try
+        if ( covered is not null )
         {
-            var applied = await _applyPaths( CollapseCoveredPaths( paths ), cancellationToken )
-                .ConfigureAwait( false );
-
-            if ( !applied )
+            foreach ( var path in paths.Keys.Where( path => covered.Any( root => IndexExclusionPolicy.IsWithin( path, root ) ) ).ToArray( ) )
             {
-                ScheduleRetry( cancellationToken );
-
-                return;
-            }
-
-            // The applied batch already saved the policy state under the catalog gate.
-            _journal.AdvanceCheckpoint( pending[^1].Sequence, ContentExtractor.ExtractorVersion );
-
-            lock ( _statusLock )
-            {
-                _lastSuccessAt = DateTimeOffset.UtcNow;
-                _lastError = null;
+                paths.Remove( path );
             }
         }
-        catch ( Exception exception ) when ( exception is not OperationCanceledException )
+
+        foreach ( var path in paths.Keys )
         {
-            SetError( exception.Message );
-            ScheduleRetry( cancellationToken );
+            if ( !paths[path] && Directory.Exists( path ) )
+            {
+                paths[path] = true;
+            }
         }
 
-        if ( _journal.PendingCount > 0 )
+        var requests = CollapseCoveredPaths( paths );
+        foreach ( var request in requests )
         {
-            Signal( );
+            if ( request.RemoveDescendants && Directory.Exists( request.Path ) )
+            {
+                RefreshWatchedScope( request.Path, token );
+            }
         }
+
+        return requests;
     }
 
     internal sealed record PendingIndexBatch( IReadOnlyList<IncrementalJournalEvent> Events, bool MustReconcile );

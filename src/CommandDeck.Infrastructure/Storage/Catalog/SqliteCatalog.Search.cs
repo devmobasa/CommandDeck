@@ -37,11 +37,12 @@ public sealed partial class SqliteCatalog
         await InitializeAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await OpenPersonalReadAsync( cancellationToken )
             .ConfigureAwait( false );
 
         using var interrupt = InterruptOnCancellation( connection, cancellationToken );
 
+        WriteBudget.BeginSearch( );
         try
         {
             var results = await ReadMatchesAsync( query, connection, sourceIds, limit, cancellationToken )
@@ -59,6 +60,10 @@ public sealed partial class SqliteCatalog
         catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
         {
             throw new OperationCanceledException( "The catalog search was cancelled.", exception, cancellationToken );
+        }
+        finally
+        {
+            WriteBudget.EndSearch( );
         }
     }
 

@@ -216,4 +216,45 @@ public static partial class Program
         True( done );
         Equal( "file", report?.Scope );
     }
+
+    private static async Task MaintenanceDefersUnderPressureAsync( )
+    {
+        var sandbox = CreateIncrementalSpecRoot( );
+        try
+        {
+            var root = Directory.CreateDirectory( Path.Combine( sandbox, "documents" ) ).FullName;
+            var options = CreateIndexOperationsOptions( sandbox, [root], enableIncrementalIndexing: false, enableScheduledMaintenance: true );
+            AdjustableTimeProvider clock = new( DateTimeOffset.UtcNow );
+            await using SqliteCatalog catalog = new( options.Storage );
+            var busy = true;
+            await using IndexCoordinator indexer = new( catalog, catalog, options, clock ) { MaintenancePressure = ( ) => busy };
+            await indexer.ReindexAsync( null, default );
+            True( !await indexer.RunMaintenanceIfDueAsync( default ) );
+            clock.Advance( TimeSpan.FromMinutes( 1 ) );
+            True( await indexer.RunMaintenanceIfDueAsync( default ) );
+            var deferred = (await indexer.GetIncrementalStatusAsync( default )).Maintenance;
+            Equal( "pressure", deferred.OptimizationDeferredReason );
+            True( deferred.LastCompletedAt.HasValue && !deferred.LastOptimizedAt.HasValue );
+            busy = false;
+            clock.Advance( deferred.NextRunAt!.Value - clock.GetUtcNow( ) );
+            catalog.WriteBudget.BeginSearch( );
+            True( await indexer.RunMaintenanceIfDueAsync( default ) );
+            catalog.WriteBudget.EndSearch( );
+            var searching = (await indexer.GetIncrementalStatusAsync( default )).Maintenance;
+            Equal( "search", searching.OptimizationDeferredReason );
+            clock.Advance( searching.NextRunAt!.Value - clock.GetUtcNow( ) );
+            True( await indexer.RunMaintenanceIfDueAsync( default ) );
+            var idle = (await indexer.GetIncrementalStatusAsync( default )).Maintenance;
+            True( idle.LastError is null, idle.LastError ?? string.Empty );
+            Equal( clock.GetUtcNow( ), idle.LastOptimizedAt );
+            True( idle.OptimizationDeferredReason is null );
+            clock.Advance( TimeSpan.FromMinutes( 1 ) );
+            True( await indexer.RunMaintenanceIfDueAsync( default ) );
+            Equal( idle.LastOptimizedAt, (await indexer.GetIncrementalStatusAsync( default )).Maintenance.LastOptimizedAt );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+    }
 }

@@ -100,6 +100,8 @@ public static partial class Program
                 {
                     var paths = await ReadSpecLifetimePathsAsync( process );
                     True( paths.Directory.StartsWith( longParent + "/", StringComparison.Ordinal ) );
+                    var tag = await File.ReadAllTextAsync( Path.Combine( paths.Directory, IndexingConstants.CacheDirectoryTag ) );
+                    True( tag.StartsWith( IndexingConstants.CacheDirectoryTagSignature, StringComparison.Ordinal ) );
                     True( File.Exists( Path.Combine( paths.Directory, "storage.db-wal" ) ) );
                     True( System.Text.Encoding.UTF8.GetByteCount( paths.Socket ) <= 107 );
                     using Socket client = new( AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified );

@@ -29,8 +29,13 @@ public static partial class Program
                     }
 
                     return ValueTask.FromResult( true );
-                }, ( roots, _ ) =>
+                }, ( roots, outside, _ ) =>
                 {
+                    foreach ( var request in outside )
+                    {
+                        applied.Enqueue( request.Path );
+                    }
+
                     foreach ( var root in roots )
                     {
                         reconciled.Enqueue( root );

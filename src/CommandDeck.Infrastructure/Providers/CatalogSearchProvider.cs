@@ -110,7 +110,7 @@ public sealed class CatalogSearchProvider : ICommandProvider
         var initialLimit = Math.Clamp( perSourceLimit * sources.Length, MinimumInitialCandidates, MaximumInitialCandidates );
 
         // Live-only sources (emoji, timezone, web search, snippets, ...) own no
-        // catalog rows, so their FTS terms and supplement queries can never add a
+        // catalog rows, so their source filters and supplement queries can never add a
         // row. Limits still come from every enabled source, so the rows and their
         // order stay exactly those of querying them all.
         var populated = await _catalog

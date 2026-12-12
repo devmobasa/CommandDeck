@@ -17,7 +17,11 @@ internal sealed partial class IncrementalIndexEngine : IDirectoryWatchSink
     void IDirectoryWatchSink.OnChange( IncrementalEventKind kind, string path, string? oldPath ) =>
         Record( kind, path, oldPath );
 
-    void IDirectoryWatchSink.OnOverflow( string rootPath ) => RecordOverflow( rootPath );
+    void IDirectoryWatchSink.OnOverflow( string rootPath )
+    {
+        Interlocked.Increment( ref _kernelOverflows );
+        RecordOverflow( rootPath );
+    }
 
     void IDirectoryWatchSink.OnRootUnavailable( string rootPath, string message )
     {
@@ -221,13 +225,13 @@ internal sealed partial class IncrementalIndexEngine : IDirectoryWatchSink
     }
 
     // A policy change can admit directories that were never watched.
-    private void RefreshWatchedScope( string scope )
+    private void RefreshWatchedScope( string scope, CancellationToken token )
     {
         foreach ( var watcher in _treeWatchers )
         {
             if ( IndexExclusionPolicy.IsWithin( scope, watcher.RootPath ) )
             {
-                watcher.Refresh( scope );
+                watcher.Refresh( scope, token );
             }
         }
     }

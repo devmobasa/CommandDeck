@@ -21,8 +21,10 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
     private readonly IndexPolicyStateStore _policyState;
     private long _ignoredEventCount;
     public bool PolicyReconciliationRequired { get; private set; }
+
+    public string? PolicyRestoreFailure => _policyState.RestoreFailure;
     private readonly Func<IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> _applyPaths;
-    private readonly Func<IReadOnlyList<string>, CancellationToken, ValueTask<bool>> _reconcile;
+    private readonly Func<IReadOnlyList<string>, IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> _reconcile;
     private readonly List<string> _unwatchedRoots = [];
     private readonly SemaphoreSlim _signal = new( 0, 1 );
     private readonly CancellationTokenSource _lifetime = new( );
@@ -45,7 +47,8 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
 
     public IncrementalIndexEngine( CommandDeckOptions options, IndexExclusionPolicy exclusions,
         Func<IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> applyPaths,
-        Func<IReadOnlyList<string>, CancellationToken, ValueTask<bool>> reconcile, IncrementalEventJournal? journal = null, IInotifySystem? inotify = null )
+        Func<IReadOnlyList<string>, IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> reconcile,
+        IncrementalEventJournal? journal = null, IInotifySystem? inotify = null, IndexWriteBudget? budget = null )
     {
         _options = options.Indexing;
         _journal = journal ?? new IncrementalEventJournal( options.Storage.DatabasePath );
@@ -53,6 +56,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
         _rootStateStore = new IndexRootStateStore( options.Storage.DatabasePath );
         _exclusions = exclusions;
         _policyState = new IndexPolicyStateStore( options.Storage.DatabasePath );
+        _budget = budget;
         _applyPaths = applyPaths;
         _reconcile = reconcile;
         InitializeRootStates( );
@@ -110,7 +114,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             Signal( );
         }
 
-        RefreshPolicyWatchers( );
+        RefreshPolicyWatchers( token: cancellationToken );
         PersistRootStates( );
 
         return ValueTask.CompletedTask;
@@ -269,31 +273,95 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             foreach ( var root in SelectRoots( rootId ) )
             {
                 root.Paused = true;
+                root.Resuming = false;
             }
 
             PersistRootStatesUnderLock( );
         }
     }
 
-    public string[] Resume( string? rootId )
+    // Keep the durable pause in place until the scan commits. From this
+    // boundary the reader journals changes behind the coordinator's gate.
+    internal string[] BeginResume( string? rootId )
     {
         lock ( _statusLock )
         {
-            var selected = SelectRoots( rootId )
-                .ToArray( );
-
+            var selected = SelectRoots( rootId ).ToArray( );
             foreach ( var root in selected )
             {
-                root.Paused = false;
+                root.Resuming = root.Paused;
             }
 
-            PersistRootStatesUnderLock( );
-
-            return selected
-                .Select( static root => root.Path )
-                .ToArray( );
+            return selected.Select( static root => root.Path ).ToArray( );
         }
     }
+
+    internal void RefreshResumeCoverage( string path, CancellationToken token )
+    {
+        bool resuming;
+        lock ( _statusLock )
+        {
+            resuming = FindRoot( path )?.Resuming == true;
+        }
+
+        // Reuse live descriptors. AddTree releases its gate between directories.
+        foreach ( var watcher in _treeWatchers.Where( watcher => watcher.RootPath == path ) )
+        {
+            if ( watcher.UnwatchedDirectoryCount > 0 )
+            {
+                watcher.RetryUnwatched( token );
+            }
+            else if ( resuming )
+            {
+                watcher.Refresh( path, token );
+            }
+        }
+
+        token.ThrowIfCancellationRequested( );
+    }
+
+    internal void FinishResume( string? rootId, HashSet<string> published )
+    {
+        var coverage = SnapshotWatchCoverage( );
+        lock ( _statusLock )
+        {
+            var selected = SelectRoots( rootId ).Where( static root => root.Resuming ).ToArray( );
+            foreach ( var root in selected )
+            {
+                root.Resuming = false;
+                var scanned = published.Contains( root.Path );
+                var covered = root.Watched && coverage.GetValueOrDefault( root.Path ).Unwatched == 0;
+                if ( scanned && (!_options.EnableIncrementalIndexing || covered) )
+                {
+                    root.Paused = false;
+                    root.PendingEventCount = 0;
+                    root.DirtyPersisted = false;
+                }
+                else
+                {
+                    root.PendingEventCount = Math.Max( 1, root.PendingEventCount );
+                }
+            }
+
+            try
+            {
+                PersistRootStatesUnderLock( );
+            }
+            catch
+            {
+                foreach ( var root in selected )
+                {
+                    root.Paused = true;
+                    root.PendingEventCount = Math.Max( 1, root.PendingEventCount );
+                    root.DirtyPersisted = false;
+                }
+
+                throw;
+            }
+        }
+    }
+
+    internal IndexRootStateStore RootStateStore => _rootStateStore;
 
     public void RecordRootScan( string path, long indexedItemCount )
     {
@@ -303,10 +371,17 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             if ( root is not null )
             {
                 root.IndexedItemCount = Math.Max( 0, indexedItemCount );
-                root.PendingEventCount = 0;
+                if ( !root.Paused )
+                {
+                    root.PendingEventCount = 0;
+                }
+
                 root.LastSuccessAt = DateTimeOffset.UtcNow;
                 root.LastError = null;
-                PersistRootStatesUnderLock( );
+                if ( !root.Resuming )
+                {
+                    PersistRootStatesUnderLock( );
+                }
             }
         }
     }
@@ -389,7 +464,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
 
         // The worker has stopped; write what a throttled save left behind, so a
         // clean stop does not cost a reconcile at the next start.
-        if ( !PolicyReconciliationRequired )
+        if ( CanMutateCatalog && !PolicyReconciliationRequired )
         {
             try
             {
@@ -411,6 +486,12 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
         lock ( _statusLock )
         {
             _reconciliationRequired = true;
+
+            _recoveryVersion++;
+            if ( reason == JournalWriteFailedReason )
+            {
+                Interlocked.Increment( ref _journalFailures );
+            }
 
             if ( !_pausedUntilFullScan )
             {
@@ -477,6 +558,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
     {
         return new IncrementalIndexStatus
         {
+            Activity = SnapshotActivity( ),
             Started = _started,
             Reconciling = _reconciling,
             ReconciliationRequired = _reconciliationRequired,

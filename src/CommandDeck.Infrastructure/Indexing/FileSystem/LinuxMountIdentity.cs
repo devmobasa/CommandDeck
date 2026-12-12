@@ -113,6 +113,18 @@ internal static partial class LinuxMountIdentity
 
     // A cache key for policy inputs: any change to the entry's type, identity,
     // size, content time, or status time yields a different version.
+    internal static IndexPathState Probe( string path )
+    {
+        const int noEntry = 2;
+        const int notDirectory = 20;
+        if ( Statx( LinuxConstants.AtCurrentDirectory, path, AtSymlinkNoFollow, StatxType, out _ ) == 0 )
+        {
+            return IndexPathState.Present;
+        }
+
+        return Marshal.GetLastPInvokeError( ) is noEntry or notDirectory ? IndexPathState.Absent : IndexPathState.Inaccessible;
+    }
+
     public static LinuxPathVersion GetVersion( string path )
     {
         if ( !OperatingSystem.IsLinux( ) )

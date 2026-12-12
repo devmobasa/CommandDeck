@@ -5,6 +5,10 @@ namespace CommandDeck;
 
 internal sealed class IndexRootStateStore
 {
+    internal long FileFlushes { get; private set; }
+    internal long Replacements { get; private set; }
+    internal long DirectoryFlushes { get; private set; }
+
     private const int StateFieldCount = 7;
 
     private const string PausedStateValue = "1";
@@ -74,10 +78,12 @@ internal sealed class IndexRootStateStore
 
                     writer.Flush( );
                     stream.Flush( flushToDisk: true );
+                    FileFlushes++;
                 }
             }
 
             File.Move( temporary, _path, overwrite: true );
+            Replacements++;
 
             if ( OperatingSystem.IsLinux( ) )
             {
@@ -85,6 +91,7 @@ internal sealed class IndexRootStateStore
             }
 
             LinuxDirectoryDurability.FlushParent( _path );
+            DirectoryFlushes++;
         }
     }
 

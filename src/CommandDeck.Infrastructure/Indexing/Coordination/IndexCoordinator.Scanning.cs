@@ -70,7 +70,7 @@ public sealed partial class IndexCoordinator
 
                     locked = true;
                     token.ThrowIfCancellationRequested( );
-                }, progress, token )
+                }, progress, background, token )
                 .ConfigureAwait( false );
 
             _reindexPending = false;
@@ -101,7 +101,7 @@ public sealed partial class IndexCoordinator
     }
 
     private async ValueTask<ReindexReport> BuildGenerationAsync( FileIndexSource files, Func<Task> acquirePublication, IProgress<IndexProgress>? progress,
-        CancellationToken cancellationToken )
+        bool background, CancellationToken cancellationToken )
     {
         var started = DateTimeOffset.UtcNow;
         _incremental.RestoreWatchers( null, cancellationToken: cancellationToken );
@@ -163,12 +163,15 @@ public sealed partial class IndexCoordinator
 
         progress?.Report( new IndexProgress { Stage = ScanBeginStage } );
 
-        await _catalog
-            .ReplaceGenerationAsync( Enumerate( cancellationToken ), files.SnapshotDiagnostics, files.SnapshotWorkItems, progress, cancellationToken )
-            .ConfigureAwait( false );
+        var generation = Enumerate( cancellationToken );
+        var publication = _catalog is SqliteCatalog sqlite
+            ? sqlite.ReplaceGenerationAsync( generation, files.SnapshotDiagnostics, files.SnapshotWorkItems, progress, background, cancellationToken )
+            : _catalog.ReplaceGenerationAsync( generation, files.SnapshotDiagnostics, files.SnapshotWorkItems, progress, cancellationToken );
+        await publication.ConfigureAwait( false );
 
         // Incremental publication must start from the committed scan's diagnostics.
         _files.ReplaceDiagnostics( files.SnapshotDiagnostics( ) );
+        files.PruneInputs( rootCounts.Keys, cancellationToken );
         _incremental.CompleteFullScan( checkpoint );
 
         foreach ( (var root, var count) in rootCounts )
@@ -212,7 +215,7 @@ public sealed partial class IndexCoordinator
                 .ReplaceExclusionDiagnosticsAsync( _files.SnapshotDiagnostics( ), cancellationToken )
                 .ConfigureAwait( false );
 
-            _incremental.SavePolicyState( );
+            await _incremental.SavePolicyStateAsync( cancellationToken ).ConfigureAwait( false );
 
             return true;
         }
@@ -223,7 +226,8 @@ public sealed partial class IndexCoordinator
         }
     }
 
-    private async ValueTask<bool> ReconcileAsync( IReadOnlyList<string> affectedRoots, CancellationToken cancellationToken )
+    private async ValueTask<bool> ReconcileAsync( IReadOnlyList<string> affectedRoots, IReadOnlyList<IncrementalPathRequest> outside,
+        CancellationToken cancellationToken )
     {
         await _indexLock
             .WaitAsync( cancellationToken )
@@ -252,22 +256,8 @@ public sealed partial class IndexCoordinator
             }
             else
             {
-                var status = _incremental.GetStatus( );
-
-                foreach ( var rootPath in affectedRoots )
-                {
-                    var root = status.Roots.SingleOrDefault( value => string.Equals( value.Path, rootPath, StringComparison.Ordinal ) );
-                    if ( root is null )
-                    {
-                        continue;
-                    }
-
-                    await ReindexScopedCoreAsync( new IndexReindexScope { Kind = IndexReindexScopeKinds.Root, RootId = root.Id }, progress: null,
-                            cancellationToken )
-                        .ConfigureAwait( false );
-                }
-
-                _incremental.SavePolicyState( );
+                await RecoverRootsAsync( affectedRoots, outside, cancellationToken ).ConfigureAwait( false );
+                await _incremental.SavePolicyStateAsync( cancellationToken ).ConfigureAwait( false );
             }
         }
         catch ( OperationCanceledException ) when ( !cancellationToken.IsCancellationRequested )

@@ -116,6 +116,7 @@ public sealed partial class FileIndexSource
             catch ( Exception exception ) when ( exception is UnauthorizedAccessException or IOException )
             {
                 counters.Failed++;
+                _incomplete.Add( directory.Path );
                 RecordWorkItem( directory.Path, DirectoryReadFailedReason );
 
                 continue;
@@ -137,6 +138,7 @@ public sealed partial class FileIndexSource
                 if ( decision.MetadataFailed )
                 {
                     counters.Failed++;
+                    _incomplete.Add( decision.Path );
                     RecordWorkItem( decision.Path, MetadataReadFailedReason );
 
                     continue;

@@ -6,6 +6,7 @@ namespace CommandDeck;
 internal sealed class SqliteAgentPreferenceStore(
     Func<CancellationToken, ValueTask> initialize,
     Func<CancellationToken, ValueTask<SqliteConnection>> open,
+    Func<CancellationToken, ValueTask<SqliteConnection>> settingsWrite,
     TimeProvider timeProvider ) : IAgentPreferenceStore
 {
     private const int MaximumGrantIdCharacters = 96;
@@ -59,7 +60,7 @@ internal sealed class SqliteAgentPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );
@@ -159,7 +160,7 @@ internal sealed class SqliteAgentPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );
@@ -255,7 +256,7 @@ internal sealed class SqliteAgentPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -285,7 +286,7 @@ internal sealed class SqliteAgentPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -303,7 +304,7 @@ internal sealed class SqliteAgentPreferenceStore(
         await initialize( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );

@@ -744,9 +744,9 @@ records them.
 `commanddeck status --json` includes `ignoredEventCount` in its incremental
 status, and scan reports count discovered,
 indexed, and skipped entries. A pruned directory counts as one skipped entry;
-its contents are not enumerated. Native recursive filesystem watches remain
-registered inside excluded directories; event filtering reduces journal and
-indexing work, not the native watch count.
+its contents are not enumerated. On Linux, native watches follow the same
+directory admission rules as indexing. Explicit nested roots have their own
+watch coverage, even below a directory skipped by a parent root.
 
 Roots do not cross mount boundaries or follow symbolic links by default. Add
 each additional mounted folder explicitly; indexing `/` does not include a
@@ -771,8 +771,34 @@ to the resolved `maximumExtractedBytes` byte limit.
 ### Incremental operation and maintenance
 
 Incremental indexing is enabled by default. The debounce and maximum-latency
-values coalesce ordinary editor bursts; `incrementalEventBatchLimit` bounds a
-single journal batch before affected-root reconciliation takes over.
+values coalesce ordinary editor bursts. `incrementalEventBatchLimit` bounds a
+single journal batch. Larger backlogs drain in successive batches. When a watcher
+loses events, indexing scans the affected roots and publishes changed rows. A
+parent scan visits explicitly configured nested roots under their own policies.
+The batch limit does not cap the number of files in a directory scan. The
+worker can reduce the batch size using the measured page cost of earlier
+changes and the estimated size of incoming files. Ordinary directory moves
+and scoped resume scans use the normal write budget. A single move remains
+atomic and can exceed the budget during commit or checkpoint. Lost-event
+recovery has a separate, higher budget.
+
+Use `commanddeck status --json` to check `indexing.pendingEventCount` and
+`indexing.activity.oldestPendingMilliseconds` while a backlog drains.
+Queue age includes time waiting on disk and survives a restart on the same
+Linux boot. For older journals or a different boot, age starts when the
+daemon opens the journal.
+`indexing.activity` also reports watcher failures, recovery reason and root IDs,
+policy input count and policy bytes written. `indexing.publication` tracks path
+updates, including unchanged entries, search mutations and time spent pacing
+background work. Compare snapshots from the same process. `stageBytes` counts
+additional space occupied by temporary SQLite pages and `walPagesWritten`
+estimates page writes from SQLite's cache counters. `cacheSpills` counts
+dirty cache pages spilled during publication. For large background
+transactions, compare the WAL frames seen at passive checkpoints
+(`checkpointFrames`) with the frames already copied (`checkpointedFrames`).
+An old reader can keep frames pending across several checkpoints. These
+cumulative observations can count the same frames again. Neither counter
+measures physical device traffic.
 
 Watchers only observe a running daemon. On start, the runtime that owns the
 event journal compares each previously scanned, watched, unpaused root with the
@@ -789,13 +815,28 @@ created or replaced after start is watched after a restart.
 
 Scheduled maintenance is enabled by default every 360 minutes. The interval is
 validated from 1 minute through 7 days. Each run removes catalog rows for files
-that no longer exist, checks SQLite/FTS integrity, and optimizes the index while
-holding the same mutation lock as reindexing. Last/next run and errors are
-visible through `commanddeck index status` and the runtime status protocol.
+that no longer exist and checks SQLite/FTS integrity. When the search index
+has changed, the scheduler requests a bounded FTS merge and planner updates.
+Active searches, queued indexing work or system pressure defer this step.
+Up to three retries after 15, 30 and 45 seconds leave the regular schedule
+intact. Quiet retries skip cleanup and integrity checks. Full optimization
+and vacuum remain available through manual optimization. Runtime status
+includes the last run duration, optimization time, deferral reason and next
+eligible time. Restart keeps the regular schedule and clears short retries.
 The `index status`, `index pause`, and `index resume` commands use the running
 daemon's index state. Without a daemon they use a local runtime. An explicit
 `--config` keeps commands local unless `--socket` selects a daemon. A runtime
 that does not own the catalog cannot change pause state.
+
+Pause persists immediately. The first accepted event while paused records a
+durable pending change. The live count continues to increase in memory, so a
+restart can restore a lower nonzero count. Resume walks each selected root,
+repairs directory watches and refreshes external Git rules while new events
+enter the journal. The command waits for indexing and write pacing. When
+resuming all roots, healthy roots can finish even if another directory is
+missing. Check each root's error and watch coverage in `index status`.
+Unfinished roots stay paused with pending changes. Resume them again after
+restoring the directory or resolving the watch limit.
 
 
 ## `privacy`

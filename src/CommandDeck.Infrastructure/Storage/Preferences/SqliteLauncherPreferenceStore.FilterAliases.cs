@@ -61,7 +61,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .GetUtcNow( )
             .ToUnixTimeMilliseconds( );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection

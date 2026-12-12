@@ -16,23 +16,22 @@ public static partial class Program
 
             // A full catalog_fts scan per change cost 330 ms at 100k rows and
             // held the writer for 36 s over 100 changes.
-            await using var removeSearchRows = SqliteCatalog.CreateRemovePathSearchRowsCommand( connection );
+            await using var removeSearchRows = connection.CreateCommand( );
+            removeSearchRows.CommandText = SqliteCatalog.CreateRemovalsSql;
+            await removeSearchRows.ExecuteNonQueryAsync( );
+            removeSearchRows.CommandText = SqliteCatalog.DeleteSearchSql;
             var searchPlan = await ExplainPlanStepsAsync( removeSearchRows );
             var searchSteps = string.Join( " | ", searchPlan.Select( static step => step.Detail ) );
 
             True( searchPlan.Any( static step => IsSearchRowidLookup( step.Detail ) ), $"search rows are deleted by rowid: {searchSteps}" );
             True( !searchPlan.Any( static step => IsUnconstrainedSearchScan( step.Detail ) ), $"no full search-projection scan: {searchSteps}" );
 
-            True(
-                searchPlan.Any( static step => step.Detail.Contains( "USING INDEX ix_catalog_items_path", StringComparison.Ordinal ) ) &&
-                !searchPlan.Any( static step => step.Detail.Contains( "SCAN catalog_items", StringComparison.Ordinal ) ),
-                $"changed rows are found through the path index: {searchSteps}" );
-
-            await using var removeItems = SqliteCatalog.CreateRemovePathItemsCommand( connection );
+            await using var removeItems = SqliteCatalog.CreatePathCandidatesCommand( connection );
             var itemPlan = await ExplainPlanStepsAsync( removeItems );
             var itemSteps = string.Join( " | ", itemPlan.Select( static step => step.Detail ) );
 
             True(
+                itemPlan.Any( static step => step.Detail.Contains( "USING INDEX ix_catalog_items_path", StringComparison.Ordinal ) ) &&
                 itemPlan.All( static step => step.Detail.Contains( "USING INDEX ix_catalog_items_path", StringComparison.Ordinal ) ||
                                              !step.Detail.Contains( "catalog_items", StringComparison.Ordinal ) ),
                 $"catalog rows are deleted through the path index: {itemSteps}" );
@@ -298,7 +297,7 @@ public static partial class Program
 
                 await using var reader = await check.ExecuteReaderAsync( );
                 True( await reader.ReadAsync( ) );
-                Equal( 25L, reader.GetInt64( 0 ) );
+                Equal( 27L, reader.GetInt64( 0 ) );
                 Equal( 3L, reader.GetInt64( 1 ) );
                 Equal( 3L, reader.GetInt64( 2 ) );
             }

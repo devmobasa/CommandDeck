@@ -98,6 +98,7 @@ public sealed partial class FileIndexSource : IDisposable
         }
         catch ( Exception exception ) when ( exception is UnauthorizedAccessException or IOException )
         {
+            _incomplete.Add( fullPath );
             RecordWorkItem( fullPath, MetadataReadFailedReason );
 
             return [];

@@ -18,7 +18,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .GetUtcNow( )
             .ToUnixTimeMilliseconds( );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -89,7 +89,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .CommitAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        return await ReadCustomizationResultAsync( stableId, value is null ? "Alias removed" : "Alias saved", cancellationToken )
+        return await ReadCustomizationResultAsync( connection, stableId, value is null ? "Alias removed" : "Alias saved", cancellationToken )
             .ConfigureAwait( false );
     }
 
@@ -122,7 +122,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
 
         var stableId = customizationId[CustomizationIdPrefix.Length..];
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -196,7 +196,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
         await InitializeAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalRead( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -242,7 +242,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
 
     private async ValueTask<List<CustomizationSummary>> ReadCustomizationsAsync( CancellationToken cancellationToken )
     {
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalRead( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = CreateCustomizationsCommand( connection );
@@ -336,11 +336,9 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .ConfigureAwait( false );
     }
 
-    private async ValueTask<CustomizationResult> ReadCustomizationResultAsync( string stableId, string message, CancellationToken cancellationToken )
+    private static async ValueTask<CustomizationResult> ReadCustomizationResultAsync( SqliteConnection connection, string stableId, string message,
+        CancellationToken cancellationToken )
     {
-        await using var connection = await OpenAsync( cancellationToken )
-            .ConfigureAwait( false );
-
         await using var command = connection.CreateCommand( );
 
         command.CommandText = """

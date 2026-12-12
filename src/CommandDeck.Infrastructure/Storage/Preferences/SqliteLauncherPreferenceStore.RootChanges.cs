@@ -8,7 +8,7 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
     public async ValueTask CommitRootsAsync( IndexRootPreferences preferences, IndexExclusionPolicy previousPolicy, IndexExclusionPolicy policy, bool reset,
         CancellationToken cancellationToken, IReadOnlyList<string>? scopeFolders = null )
     {
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -231,7 +231,7 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
             return "[]";
         }
 
-        return JsonSerializer.Serialize( fields.Provenance.ToList( ), CommandDeckJsonContext.Default.ListIndexFieldPolicy );
+        return CatalogPolicyStorage.Encode( fields.Provenance.ToList( ) );
     }
 
     private static string SerializeRootPolicy( IndexRootOptions options )

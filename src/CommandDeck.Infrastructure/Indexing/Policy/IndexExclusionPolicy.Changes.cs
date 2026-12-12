@@ -97,7 +97,7 @@ internal sealed partial class IndexExclusionPolicy
     // Pruning and filtering walk every registered control file, tens of thousands
     // under a home-folder root, and every event batch asks. The result changes only
     // when a control file, a scope, or a root does, so it is reused until then.
-    private string[] ExternalControlFiles( )
+    internal string[] ExternalControlFiles( )
     {
         var roots = GetCanonicalRoots( );
 

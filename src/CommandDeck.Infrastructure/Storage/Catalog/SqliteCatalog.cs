@@ -34,6 +34,7 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
         SqliteConnectionStringBuilder builder = new( )
         {
             DataSource = _databasePath,
+            Vfs = CatalogWriteVfs.Default,
             Mode = SqliteOpenMode.ReadWriteCreate,
 
             // WAL provides cross-connection reader concurrency. SQLite shared-cache
@@ -54,8 +55,8 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
                                                                                                 PRAGMA journal_size_limit = {WalSizeLimitBytes};
                                                                                                 """ );
 
-        AiPreferences = new SqliteAiPreferenceStore( InitializeAsync, OpenAsync, _timeProvider );
-        AgentPreferences = new SqliteAgentPreferenceStore( InitializeAsync, OpenAsync, _timeProvider );
+        AiPreferences = new SqliteAiPreferenceStore( InitializeAsync, OpenAsync, OpenSettingsWriteAsync, _timeProvider );
+        AgentPreferences = new SqliteAgentPreferenceStore( InitializeAsync, OpenAsync, OpenSettingsWriteAsync, _timeProvider );
 
         _launcherPreferences = new( InitializeAsync, OpenAsync, _timeProvider, ( ) => ContributionSnapshot, AiPreferences, ( ) => _configuredQuicklinks ?? [],
             async ( connection, transaction, token ) =>
@@ -65,9 +66,10 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
 
                 await PublishQuicklinksAsync( connection, transaction, snapshot.Quicklinks, token )
                     .ConfigureAwait( false );
-            } );
+            }, OpenPersonalReadAsync, OpenPersonalWriteAsync, OpenSettingsWriteAsync );
 
-        UsageHistory = new SqliteUsageHistoryStore( InitializeAsync, OpenAsync, _launcherPreferences.GetFilterAliasesAsync, ( ) => ContributionSnapshot,
+        UsageHistory = new SqliteUsageHistoryStore( InitializeAsync, OpenPersonalWriteAsync, OpenPersonalReadAsync, _launcherPreferences.GetFilterAliasesAsync,
+            ( ) => ContributionSnapshot,
             _timeProvider, _rankingOptions, _history, _privacyOptions );
     }
 
@@ -117,10 +119,21 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
                 .ExecuteNonQueryAsync( cancellationToken )
                 .ConfigureAwait( false );
 
-            await ApplyMigrationsAsync( connection, cancellationToken )
-                .ConfigureAwait( false );
+            try
+            {
+                await ApplyMigrationsAsync( connection, cancellationToken ).ConfigureAwait( false );
+            }
+            catch ( SqliteException error ) when ( WasInterrupted( error, cancellationToken ) )
+            {
+                throw new OperationCanceledException( "Catalog migration was cancelled.", error, cancellationToken );
+            }
 
+            await FinishPublicationAsync( recover: true ).ConfigureAwait( false );
             _initialized = true;
+            if ( CheckpointState( connection ).Remaining > 0 )
+            {
+                ScheduleCheckpointRetry( );
+            }
         }
         finally
         {
@@ -151,7 +164,7 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
         }
     }
 
-    public ValueTask DisposeAsync( ) => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync( ) => StopCheckpointRetryAsync( );
 
     internal async ValueTask<SqliteConnection> OpenAsync( CancellationToken cancellationToken )
     {
@@ -165,6 +178,11 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
 
             await ApplyConnectionPragmasAsync( connection, cancellationToken )
                 .ConfigureAwait( false );
+
+            if ( _initialized )
+            {
+                ConfigureCheckpointOwner( connection );
+            }
         }
         catch
         {
@@ -175,6 +193,11 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
             throw;
         }
 
+        return ConfigureRanking( connection );
+    }
+
+    private static SqliteConnection ConfigureRanking( SqliteConnection connection )
+    {
         connection.CreateFunction<long, long, long, double>( "commanddeck_frecency",
             static ( useCount, lastUsedUnixMilliseconds, nowUnixMilliseconds ) =>
                 FrecencyPolicy.ScoreAtUnixMilliseconds( useCount, lastUsedUnixMilliseconds, nowUnixMilliseconds ), isDeterministic: true );

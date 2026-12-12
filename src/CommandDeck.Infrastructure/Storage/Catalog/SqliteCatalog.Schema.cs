@@ -16,9 +16,72 @@ public sealed partial class SqliteCatalog
                                            );
                                            """;
 
+    private const string HistorySchema = """
+        CREATE TABLE IF NOT EXISTS usage (
+            stable_id TEXT PRIMARY KEY,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            last_used_unix_ms INTEGER
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS invocation_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            stable_id TEXT NOT NULL,
+            action_id TEXT NOT NULL,
+            query_text TEXT,
+            invoked_unix_ms INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_invocation_events_time
+            ON invocation_events(invoked_unix_ms);
+        """;
+
+    private const string FavoriteSchema = """
+        CREATE TABLE favorites (
+            stable_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            title_snapshot TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            icon_snapshot TEXT,
+            created_unix_ms INTEGER NOT NULL,
+            updated_unix_ms INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX ix_favorites_position ON favorites(position);
+
+        CREATE TABLE aliases (
+            alias TEXT COLLATE NOCASE PRIMARY KEY,
+            stable_id TEXT NOT NULL,
+            created_unix_ms INTEGER NOT NULL,
+            updated_unix_ms INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX ix_aliases_stable_id ON aliases(stable_id);
+        """;
+
+    private const string QuerySchema = """
+        CREATE TABLE query_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            query_text TEXT NOT NULL,
+            stable_id TEXT NOT NULL,
+            action_id TEXT NOT NULL,
+            invoked_unix_ms INTEGER NOT NULL
+        );
+        CREATE INDEX ix_query_history_time
+            ON query_history(invoked_unix_ms DESC, id DESC);
+        """;
+
+    private const string HiddenSchema = """
+        CREATE TABLE hidden_items (
+            stable_id TEXT PRIMARY KEY,
+            title_snapshot TEXT NOT NULL,
+            subtitle_snapshot TEXT,
+            source_id TEXT NOT NULL,
+            icon_snapshot TEXT,
+            hidden_unix_ms INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        """;
+
     private static readonly DatabaseMigration[] Migrations =
     [
-        new( 1, "Initial catalog schema", """
+        new( 1, "Initial catalog schema", $"""
                                           CREATE TABLE IF NOT EXISTS catalog_items (
                                               stable_id TEXT PRIMARY KEY,
                                               kind TEXT NOT NULL,
@@ -43,22 +106,7 @@ public sealed partial class SqliteCatalog
                                               tokenize = 'unicode61 remove_diacritics 2'
                                           );
 
-                                          CREATE TABLE IF NOT EXISTS usage (
-                                              stable_id TEXT PRIMARY KEY,
-                                              use_count INTEGER NOT NULL DEFAULT 0,
-                                              last_used_unix_ms INTEGER
-                                          ) WITHOUT ROWID;
-
-                                          CREATE TABLE IF NOT EXISTS invocation_events (
-                                              id INTEGER PRIMARY KEY AUTOINCREMENT,
-                                              stable_id TEXT NOT NULL,
-                                              action_id TEXT NOT NULL,
-                                              query_text TEXT,
-                                              invoked_unix_ms INTEGER NOT NULL
-                                          );
-
-                                          CREATE INDEX IF NOT EXISTS ix_invocation_events_time
-                                              ON invocation_events(invoked_unix_ms);
+                                          {HistorySchema}
                                           """ ),
         new( 2, "Index application window classes", """
                                                     ALTER TABLE catalog_items ADD COLUMN startup_wm_class TEXT;
@@ -88,7 +136,7 @@ public sealed partial class SqliteCatalog
                                                 VALUES('reindex_required', '1')
                                                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
                                                 """ ),
-        new( 4, "Launcher sources and customization", """
+        new( 4, "Launcher sources and customization", $"""
                                                       ALTER TABLE catalog_items ADD COLUMN source_id TEXT NOT NULL DEFAULT 'status';
                                                       CREATE INDEX ix_catalog_items_source ON catalog_items(source_id);
 
@@ -105,24 +153,7 @@ public sealed partial class SqliteCatalog
                                                           tokenize = 'unicode61 remove_diacritics 2'
                                                       );
 
-                                                      CREATE TABLE favorites (
-                                                          stable_id TEXT PRIMARY KEY,
-                                                          position INTEGER NOT NULL,
-                                                          title_snapshot TEXT NOT NULL,
-                                                          source_id TEXT NOT NULL,
-                                                          icon_snapshot TEXT,
-                                                          created_unix_ms INTEGER NOT NULL,
-                                                          updated_unix_ms INTEGER NOT NULL
-                                                      ) WITHOUT ROWID;
-                                                      CREATE UNIQUE INDEX ix_favorites_position ON favorites(position);
-
-                                                      CREATE TABLE aliases (
-                                                          alias TEXT COLLATE NOCASE PRIMARY KEY,
-                                                          stable_id TEXT NOT NULL,
-                                                          created_unix_ms INTEGER NOT NULL,
-                                                          updated_unix_ms INTEGER NOT NULL
-                                                      ) WITHOUT ROWID;
-                                                      CREATE INDEX ix_aliases_stable_id ON aliases(stable_id);
+                                                      {FavoriteSchema}
 
                                                       CREATE TABLE source_preferences (
                                                           source_id TEXT PRIMARY KEY,
@@ -187,17 +218,7 @@ public sealed partial class SqliteCatalog
         new( 9, "Persist bounded index policy provenance", """
                                                            ALTER TABLE catalog_items ADD COLUMN index_policy_json TEXT;
                                                            """ ),
-        new( 10, "Store opt-in bounded query history", """
-                                                       CREATE TABLE query_history (
-                                                           id INTEGER PRIMARY KEY AUTOINCREMENT,
-                                                           query_text TEXT NOT NULL,
-                                                           stable_id TEXT NOT NULL,
-                                                           action_id TEXT NOT NULL,
-                                                           invoked_unix_ms INTEGER NOT NULL
-                                                       );
-                                                       CREATE INDEX ix_query_history_time
-                                                           ON query_history(invoked_unix_ms DESC, id DESC);
-                                                       """ ),
+        new( 10, "Store opt-in bounded query history", QuerySchema ),
         new( 11, "Persist user filter aliases", """
                                                 CREATE TABLE filter_aliases (
                                                     alias TEXT COLLATE NOCASE PRIMARY KEY,
@@ -293,16 +314,7 @@ public sealed partial class SqliteCatalog
                                                        CREATE INDEX ix_catalog_items_source_title_nocase
                                                            ON catalog_items(source_id, title COLLATE NOCASE);
                                                        """ ),
-        new( 18, "Persist hidden launcher items by canonical identity", """
-                                                                        CREATE TABLE hidden_items (
-                                                                            stable_id TEXT PRIMARY KEY,
-                                                                            title_snapshot TEXT NOT NULL,
-                                                                            subtitle_snapshot TEXT,
-                                                                            source_id TEXT NOT NULL,
-                                                                            icon_snapshot TEXT,
-                                                                            hidden_unix_ms INTEGER NOT NULL
-                                                                        ) WITHOUT ROWID;
-                                                                        """ ),
+        new( 18, "Persist hidden launcher items by canonical identity", HiddenSchema ),
         new( 19, "Separate extension data revisions from registry authority", """
                                                                               CREATE TABLE extension_storage (
                                                                                   installation_key TEXT PRIMARY KEY,
@@ -381,7 +393,9 @@ public sealed partial class SqliteCatalog
                                            CREATE INDEX IF NOT EXISTS ix_catalog_items_applications
                                                ON catalog_items(kind, title COLLATE NOCASE)
                                                WHERE kind = 'application';
-                                           """ )
+                                           """ ),
+        CatalogCountsMigration,
+        RowIdMigration
     ];
 
     // Activation replaces the search projection by recreating it, which frees
@@ -402,7 +416,7 @@ public sealed partial class SqliteCatalog
                                                  );
                                                  """;
 
-    private static async ValueTask ApplyMigrationsAsync( SqliteConnection connection, CancellationToken cancellationToken )
+    internal static async ValueTask ApplyMigrationsAsync( SqliteConnection connection, CancellationToken cancellationToken )
     {
         await RefuseNewerSchemaAsync( connection, cancellationToken )
             .ConfigureAwait( false );
@@ -428,6 +442,7 @@ public sealed partial class SqliteCatalog
                 continue;
             }
 
+            using var interrupt = InterruptOnCancellation( connection, cancellationToken );
             await ExecuteNonQueryAsync( connection, transaction, migration.Sql, cancellationToken )
                 .ConfigureAwait( false );
 
@@ -498,6 +513,11 @@ public sealed partial class SqliteCatalog
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
+        return await RequiresReindexAsync( connection, cancellationToken ).ConfigureAwait( false );
+    }
+
+    private static async ValueTask<bool> RequiresReindexAsync( SqliteConnection connection, CancellationToken cancellationToken )
+    {
         await using var command = connection.CreateCommand( );
 
         command.CommandText = """

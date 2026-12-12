@@ -87,8 +87,45 @@ public static partial class Program
             True( boundary.Contains( "/home/user/Documents/note.txt" ) );
         } );
 
+        await RunAsync( "paused directory move restores deep watches", PausedDirectoryMoveRestoresDeepWatchesAsync );
+        await RunAsync( "paused storm bounds durable state writes", PausedStormBoundsDurableStateWritesAsync );
+        Run( "journal payload budget keeps a rename together", JournalPayloadBudget );
+        await RunAsync( "resume follow-up closes the external registration gap", ExternalRegistrationGapAsync );
+        await RunAsync( "resume follow-up handles cancellation after commit and changes during publication", ResumeAfterCommitCancellationAsync );
+        Run( "journal reads legacy records without boot timestamps", LegacyJournalAge );
+        await RunAsync( "versioned publication experiment keeps old readers and bounds cleanup", VersionedPublicationExperimentAsync );
+        await RunAsync( "publication visibility preserves mixed edits across cancellation and unrelated inserts", MixedVersionReplayAsync );
+        await RunAsync( "publication visibility isolates BM25 and exact FTS links", ( ) => PublicationVisibilityAsync( false ) );
+        await RunAsync( "publication visibility isolates Home ranking through cleanup", ( ) => PublicationVisibilityAsync( true ) );
+        await RunAsync( "checkpoint backlog stays off foreground writes after two moves", ( ) => CheckpointBacklogAsync( true ) );
+        await RunAsync( "checkpoint backlog drains on idle after two moves", ( ) => CheckpointBacklogAsync( false ) );
+        await RunAsync( "populated catalog foreground writes respect checkpoint pacing", ForegroundCheckpointAsync );
+        await RunAsync( "foreground mutations during paced incremental publication", ( ) => SaveDuringPublicationAsync( false ) );
+        await RunAsync( "foreground mutations during paced full publication", ( ) => SaveDuringPublicationAsync( true ) );
+        await RunAsync( "publication handoff waits for merged aliases and cancels pending settings", ( ) => PublicationHandoffAsync( false ) );
+        await RunAsync( "publication handoff wakes waiting resets after merge failure", ( ) => PublicationHandoffAsync( true ) );
+        await RunAsync( "paced generation distinguishes initial scan, clean restart, rebuild and root edit", GenerationPacingAsync );
+        await RunAsync( "paced generation meters oversized staging spills and removal-only batches", OversizedStageAsync );
+        await RunAsync( "populated catalog replacement rules survive resume", ( ) => PolicyDirectoryReplacementAsync( true ) );
+        await RunAsync( "populated catalog replacement rules survive ordinary indexing", ( ) => PolicyDirectoryReplacementAsync( false ) );
+        await RunAsync( "resume follow-up watches external Git rules", ResumeWatchesExternalRulesAsync );
+        await RunAsync( "resume follow-up isolates missing roots", ResumeIsolatesMissingRootsAsync );
+        await RunAsync( "resume follow-up pacing preserves cancellation", ResumePacingAsync );
+        await RunAsync( "journal refill preserves enqueue age and boot boundaries", JournalRefillPreservesAgeAsync );
+        await RunAsync( "paused root stays dirty when watch admission is cancelled during resume", InterruptedResumePreservesDirtyRootAsync );
+        await RunAsync( "paused policy change admits a deep tree alongside an active nested root", PausedRuleChangeRestoresCoverageAsync );
         await RunAsync( "per-root status pause and resume converge without blocking active roots", PerRootStatusPauseAndResumeConvergeAsync );
         await RunAsync( "scoped reindex preserves unrelated rows and personalization", ScopedReindexPreservesUnrelatedRowsAndPersonalizationAsync );
+        await RunAsync( "direct projection changes keep metadata links and roll back cancellation", IncrementalProjectionDeltaAsync );
+        await RunAsync( "second overflow during recovery preserves the next checkpoint and outside moves", OverflowDuringRecoveryAsync );
+        await RunAsync( "background indexing pacing backs off and cancels", BackgroundPacingAsync );
+        await RunAsync( "publication recovery after shutdown during pacing replays outstanding work", ShutdownDuringBudgetWaitPreservesJournalAsync );
+        await RunAsync( "publication recovery catalog counts match after stress and rollback", CatalogCountsMatchAfterStressAsync );
+        await RunAsync( "publication recovery before acknowledgement preserves old readers and replays once", CommittedMoveBeforeAcknowledgementAsync );
+        await RunAsync( "overflow keeps inaccessible rows until absence is confirmed", OverflowPreservesInaccessibleAsync );
+        await RunAsync( "ordinary journal replay drains without replacing unchanged rows", ReplayOrdinaryJournalAsync );
+        await RunAsync( "unchanged overflow leaves catalog and search rows untouched", UnchangedOverflowAsync );
+        await RunAsync( "repeated directory churn publishes complete moves and keeps search responsive", RepeatedDirectoryChurnAsync );
         await RunAsync( "scoped and overflow rescans keep the rows of a full scan", ScopedAndOverflowRescansKeepFullScanRowsAsync );
         await RunAsync( "scoped rescans stream without holding the subtree in memory", ScopedRescansStreamWithoutHoldingTheSubtreeAsync );
         await RunAsync( "staged rescans keep the search rowid link and search inclusion", StagedRescansKeepTheSearchLinkAndInclusionAsync );
@@ -157,10 +194,12 @@ public static partial class Program
         } );
         await RunAsync( "watcher overflow survives restart and reconciles only its root", WatcherOverflowSurvivesRestartAndReconcilesOnlyItsRootAsync );
         await RunAsync( "scheduled maintenance is due once and persists its result", ScheduledMaintenanceIsDueOnceAndPersistsItsResultAsync );
+        await RunAsync( "scheduled maintenance defers under pressure", MaintenanceDefersUnderPressureAsync );
         await RunAsync( "incremental index applies create update rename atomic save and delete", IncrementalIndexAppliesFileLifecycleAsync );
         await RunAsync( "incremental journal replays an unapplied event after restart", IncrementalJournalReplaysAfterRestartAsync );
 
         Run( "incremental journal commits an event burst with a bounded number of flushes", IncrementalJournalGroupCommitsBursts );
+        Run( "incremental journal bounds its memory across replay and restart", BoundedJournalReplay );
         Run( "incremental journal compacts only once half of it is applied", IncrementalJournalCompactsOnlyOnceHalfIsApplied );
         Run( "incremental journal window survives a crash and reconciles after a reboot", IncrementalJournalWindowRecoversAfterCrashOrReboot );
 

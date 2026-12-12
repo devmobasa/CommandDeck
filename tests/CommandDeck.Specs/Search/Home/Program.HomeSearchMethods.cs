@@ -4,6 +4,10 @@ using Microsoft.Data.Sqlite;
 
 public static partial class Program
 {
+    private static bool SeeksStableId( string step, string alias ) =>
+        step.Contains( $"SEARCH {alias} USING ", StringComparison.Ordinal ) &&
+        step.Contains( "(stable_id=?)", StringComparison.Ordinal );
+
     // Home cost must follow usage and favorites, not catalog size: the planner has
     // to probe catalog_items and extension_commands by stable_id rather than scan
     // them for every usage or favorite row.
@@ -32,9 +36,9 @@ public static partial class Program
             True( plan.Any( static step => step.Contains( "SEARCH hidden USING PRIMARY KEY", StringComparison.Ordinal ) ),
                 "hidden items are excluded by a primary-key probe before the candidate limits" );
 
-            True( plan.Any( static step => step.Contains( "SEARCH used_item USING PRIMARY KEY", StringComparison.Ordinal ) ) );
-            True( plan.Any( static step => step.Contains( "SEARCH favorite_item USING PRIMARY KEY", StringComparison.Ordinal ) ) );
-            True( plan.Any( static step => step.Contains( "SEARCH i USING PRIMARY KEY", StringComparison.Ordinal ) ) );
+            True( plan.Any( static step => SeeksStableId( step, "used_item" ) ) );
+            True( plan.Any( static step => SeeksStableId( step, "favorite_item" ) ) );
+            True( plan.Any( static step => SeeksStableId( step, "i" ) ) );
 
             var results = await catalog.GetHomeResultsAsync( preferences, 20, CancellationToken.None );
             Equal( 2, results.Count );
@@ -169,7 +173,7 @@ public static partial class Program
             var plan = await ExplainQueryPlanAsync( command );
             var scans = CreateScans( plan );
             True( scans.Length == 0, $"no catalog scans in plan: {string.Join( " | ", plan )}" );
-            True( plan.Any( static step => step.Contains( "SEARCH i USING PRIMARY KEY", StringComparison.Ordinal ) ) );
+            True( plan.Any( static step => SeeksStableId( step, "i" ) ) );
 
             var export = await catalog.ExportAsync( CancellationToken.None );
             Equal( 2, export.Customizations.Count );

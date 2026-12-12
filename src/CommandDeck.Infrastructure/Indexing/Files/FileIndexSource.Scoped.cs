@@ -7,12 +7,16 @@ public sealed partial class FileIndexSource
 {
     // Materializes a scoped scan for callers that need the whole list; the index
     // coordinator streams ScanDirectoryAsync into the catalog instead.
-    public async ValueTask<IReadOnlyList<IndexedItem>> IndexDirectoryAsync( string path, CancellationToken cancellationToken )
+    public ValueTask<IReadOnlyList<IndexedItem>> IndexDirectoryAsync( string path, CancellationToken cancellationToken ) =>
+        IndexDirectoryAsync( path, null, cancellationToken );
+
+    internal async ValueTask<IReadOnlyList<IndexedItem>> IndexDirectoryAsync( string path, IProgress<IndexProgress>? progress,
+        CancellationToken cancellationToken )
     {
         List<IndexedItem> items = [];
         HashSet<string> stableIds = new( StringComparer.Ordinal );
 
-        await foreach ( var item in ScanDirectoryAsync( path, cancellationToken )
+        await foreach ( var item in ScanDirectoryAsync( path, progress, cancellationToken )
                            .ConfigureAwait( false ) )
         {
             if ( stableIds.Add( item.StableId ) )
@@ -52,6 +56,11 @@ public sealed partial class FileIndexSource
             }
         }
 
+        if ( start is not null )
+        {
+            progress?.Report( CreateRootCompletionProgress( counters, start.Boundary, 0 ) );
+        }
+
         // A scoped refresh must visit explicitly configured nested roots even
         // when the outer root prunes their parent as generated or ignored.
         foreach ( (var boundary, var options) in roots )
@@ -70,11 +79,14 @@ public sealed partial class FileIndexSource
                 continue;
             }
 
+            var before = counters.Indexed;
             await foreach ( var item in ScanRootAsync( nestedStart, NestedRoots( boundary, roots ), counters, progress, cancellationToken )
                                .ConfigureAwait( false ) )
             {
                 yield return item;
             }
+
+            progress?.Report( CreateRootCompletionProgress( counters, boundary, before ) );
         }
     }
 

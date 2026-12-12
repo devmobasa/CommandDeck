@@ -244,7 +244,7 @@ public static partial class Program
                 }
 
                 return ValueTask.FromResult( true );
-            }, static ( _, _ ) => ValueTask.FromResult( true ), journal );
+            }, static ( _, _, _ ) => ValueTask.FromResult( true ), journal );
 
             await engine.StartAsync( CancellationToken.None );
 

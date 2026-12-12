@@ -12,7 +12,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .GetUtcNow( )
             .ToUnixTimeMilliseconds( );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -45,7 +45,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .CommitAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        return await ReadCustomizationResultAsync( StableCustomizationId( result ), enabled ? "Bookmark added" : "Bookmark and aliases removed",
+        return await ReadCustomizationResultAsync( connection, StableCustomizationId( result ), enabled ? "Bookmark added" : "Bookmark and aliases removed",
                 cancellationToken )
             .ConfigureAwait( false );
     }
@@ -57,7 +57,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             throw new InvalidOperationException( "Favorite order contains duplicate or excessive IDs." );
         }
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -104,7 +104,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
         EnsureCustomizable( result );
         EnsureCustomizable( target );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection

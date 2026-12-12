@@ -36,6 +36,27 @@ limits. Direct in-process provider callers can omit `EnabledSearchSources`
 enables no sources. HEY, Herdr, and extension search require an enabled source
 in the supplied set. This request field is not part of the wire protocol.
 
+With at least 50,000 catalog items, a single unqualified one- or two-character
+ASCII letter or digit sequence searches titles first. Large sources use the
+title prefix index to read a page of at least 64 eligible rows. If repeated
+names leave too few distinct titles, a second page starts past the last name.
+Each large source also contributes up to 64 eligible favorites and, when usage
+learning and adaptive ranking are enabled, up to 64 recently used matches.
+Source scope, hidden items, Home-only search and title visibility apply before
+each limit. Exact titles, favorites and used items get priority for candidate
+slots. Other repeated names can fill remaining slots. Sources with at most
+512 rows also match word starts within titles. The usual fuzzy fallback can fill
+a short page. This can change the order and omit matches found only in paths,
+metadata or content. Type a third character or use a field such as `path:co`
+to search the full index. Multiple clauses and non-ASCII input also keep full
+text search.
+
+For full-text queries that include files, SQLite checks exact source IDs outside
+the text expression. It first scores the postings to find a cutoff, then reads
+stored fields for matches at or above that relevance, including all ties.
+If eligibility checks leave too few matches, the query retries without a cutoff
+in the same read transaction.
+
 Fuzzy candidate lookup keeps at most 512 rows. With several selected catalog
 sources, each source ranges its own title index with hidden/Home exclusions
 before its limit; a bounded merge selects the final 512 candidates. A probe of

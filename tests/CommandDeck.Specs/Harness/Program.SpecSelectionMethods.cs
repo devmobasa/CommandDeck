@@ -86,8 +86,8 @@ public static partial class Program
                 var paths = temporary["SPEC_TEMP path=".Length..]
                     .Split( " physical=", StringSplitOptions.None );
 
-                True( paths[1]
-                    .StartsWith( Path.Combine( root, "tmp" ) + Path.DirectorySeparatorChar, StringComparison.Ordinal ) );
+                // Nested specs inherit this run's private root, including on a custom replay volume.
+                True( paths[1].StartsWith( Path.GetTempPath( ), StringComparison.Ordinal ) );
 
                 True( !Directory.Exists( paths[0] ) &&
                       !Directory.Exists( paths[1]

@@ -233,7 +233,7 @@ public sealed partial class IndexCoordinator
 
     private static bool IsVisitedOrPresent( HashSet<string> visited, string path )
     {
-        return visited.Contains( path ) || File.Exists( path ) || Directory.Exists( path );
+        return visited.Contains( path ) || !IndexPathProbe.Missing( path );
     }
 
     // The pass loads the stored state of every indexed file, about a hundred

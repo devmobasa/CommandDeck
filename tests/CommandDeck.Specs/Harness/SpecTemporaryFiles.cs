@@ -65,6 +65,11 @@ public static partial class Program
             try
             {
                 Directory.CreateDirectory( sockets, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+                // Each run is a nested repository so repository-policy tests
+                // can supply their own rules. A daemon watching the checkout
+                // must still be able to skip this disposable subtree.
+                File.WriteAllText( Path.Combine( directory, IndexingConstants.CacheDirectoryTag ),
+                    IndexingConstants.CacheDirectoryTagSignature + "\n" );
                 Directory.CreateDirectory( Path.Combine( directory, ".git" ) );
 
                 return new SpecTemporaryFiles( directory, sockets, lease );

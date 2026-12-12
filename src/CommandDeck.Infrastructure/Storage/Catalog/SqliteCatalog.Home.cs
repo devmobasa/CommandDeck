@@ -22,7 +22,7 @@ public sealed partial class SqliteCatalog
         await InitializeAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await OpenPersonalReadAsync( cancellationToken )
             .ConfigureAwait( false );
 
         using var interrupt = InterruptOnCancellation( connection, cancellationToken );

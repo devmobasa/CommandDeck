@@ -8,6 +8,8 @@ internal interface IDirectoryWatchSink
 
     // Events were lost; the root must be reconciled.
     void OnOverflow( string rootPath );
+    void OnHandlerFailure( string rootPath ) => OnOverflow( rootPath );
+    void OnReaderElapsed( long elapsed ) { }
 
     void OnRootUnavailable( string rootPath, string message );
 }
@@ -176,7 +178,7 @@ internal sealed partial class InotifyTreeWatcher
     }
 
     // Adds watches for directories a policy change admitted below a path.
-    public void Refresh( string path )
+    public void Refresh( string path, CancellationToken token = default )
     {
         WatchNode? node;
         string canonicalPath;
@@ -196,7 +198,7 @@ internal sealed partial class InotifyTreeWatcher
         var directory = _policy.EnterDirectory( _boundary, _options, canonicalPath, out _ );
         if ( directory is not null )
         {
-            AddTree( directory, node.Parent, node.Name, node.CanonicalOverride, CancellationToken.None );
+            AddTree( directory, node.Parent, node.Name, node.CanonicalOverride, token );
         }
     }
 
@@ -216,7 +218,9 @@ internal sealed partial class InotifyTreeWatcher
     }
 
     // Events were read but could not be applied; the root must be reconciled.
-    public void ReportLostEvents( ) => _sink.OnOverflow( RootPath );
+    public void ReportLostEvents( ) => _sink.OnHandlerFailure( RootPath );
+
+    public void ReportReaderElapsed( long elapsed ) => _sink.OnReaderElapsed( elapsed );
 
     internal IReadOnlyList<string> SnapshotWatchedPaths( )
     {

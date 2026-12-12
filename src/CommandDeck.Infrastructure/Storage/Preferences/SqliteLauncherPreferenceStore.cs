@@ -6,6 +6,9 @@ internal sealed partial class SqliteLauncherPreferenceStore : ILauncherPreferenc
 {
     private readonly Func<CancellationToken, ValueTask> _initialize;
     private readonly Func<CancellationToken, ValueTask<SqliteConnection>> _open;
+    private readonly Func<CancellationToken, ValueTask<SqliteConnection>> _personalRead;
+    private readonly Func<CancellationToken, ValueTask<SqliteConnection>> _personalWrite;
+    private readonly Func<CancellationToken, ValueTask<SqliteConnection>> _settingsWrite;
     private readonly TimeProvider _timeProvider;
     private readonly Func<ContributionRegistrySnapshot> _contributions;
     private readonly IAiPreferenceStore _aiPreferences;
@@ -14,10 +17,15 @@ internal sealed partial class SqliteLauncherPreferenceStore : ILauncherPreferenc
 
     public SqliteLauncherPreferenceStore( Func<CancellationToken, ValueTask> initialize, Func<CancellationToken, ValueTask<SqliteConnection>> open,
         TimeProvider timeProvider, Func<ContributionRegistrySnapshot> contributions, IAiPreferenceStore aiPreferences,
-        Func<IReadOnlyList<QuicklinkOptions>> configuredQuicklinks, Func<SqliteConnection, SqliteTransaction, CancellationToken, ValueTask> publishQuicklinks )
+        Func<IReadOnlyList<QuicklinkOptions>> configuredQuicklinks, Func<SqliteConnection, SqliteTransaction, CancellationToken, ValueTask> publishQuicklinks,
+        Func<CancellationToken, ValueTask<SqliteConnection>>? personalRead = null, Func<CancellationToken, ValueTask<SqliteConnection>>? personalWrite = null,
+        Func<CancellationToken, ValueTask<SqliteConnection>>? settingsWrite = null )
     {
         _initialize = initialize;
         _open = open;
+        _settingsWrite = settingsWrite ?? open;
+        _personalRead = personalRead ?? open;
+        _personalWrite = personalWrite ?? open;
         _timeProvider = timeProvider;
         _contributions = contributions;
         _aiPreferences = aiPreferences;

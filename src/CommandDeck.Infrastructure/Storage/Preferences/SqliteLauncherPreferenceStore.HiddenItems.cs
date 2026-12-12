@@ -19,7 +19,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             return cached;
         }
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalRead( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );
@@ -51,7 +51,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
             .GetUtcNow( )
             .ToUnixTimeMilliseconds( );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -96,7 +96,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
 
         InvalidateHiddenItems( );
 
-        return await ReadCustomizationResultAsync( stableId, hidden ? $"Hidden {result.Title}" : $"Restored {result.Title}", cancellationToken )
+        return await ReadCustomizationResultAsync( connection, stableId, hidden ? $"Hidden {result.Title}" : $"Restored {result.Title}", cancellationToken )
             .ConfigureAwait( false );
     }
 
@@ -106,7 +106,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
     {
         var stableId = ParseHiddenId( customizationId );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalWrite( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = ( SqliteTransaction ) await connection
@@ -125,7 +125,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
 
         InvalidateHiddenItems( );
 
-        return await ReadCustomizationResultAsync( stableId, title is null ? "Item restored" : $"Restored {title}", cancellationToken )
+        return await ReadCustomizationResultAsync( connection, stableId, title is null ? "Item restored" : $"Restored {title}", cancellationToken )
             .ConfigureAwait( false );
     }
 
@@ -135,7 +135,7 @@ internal sealed partial class SqliteLauncherPreferenceStore
         var start = Math.Max( 0, offset );
         var pattern = "%" + EscapeLikePattern( (query ?? string.Empty).Trim( ) ) + "%";
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await _personalRead( cancellationToken )
             .ConfigureAwait( false );
 
         await using var command = connection.CreateCommand( );

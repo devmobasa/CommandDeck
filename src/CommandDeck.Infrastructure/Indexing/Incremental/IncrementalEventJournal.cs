@@ -13,7 +13,10 @@ internal enum IncrementalEventKind
     PolicyChanged
 }
 
-internal sealed record IncrementalJournalEvent( long Sequence, IncrementalEventKind Kind, string Path, string? OldPath );
+internal sealed record IncrementalJournalEvent( long Sequence, IncrementalEventKind Kind, string Path, string? OldPath )
+{
+    public long QueuedAt { get; init; } = Environment.TickCount64;
+}
 
 // Events are written as they arrive but flushed to disk once per debounce
 // window (group commit). A durable window marker records that unflushed events
@@ -27,8 +30,13 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     private readonly string _windowPath;
     private readonly Action<FileStream> _flushToDisk;
     private readonly string? _bootId;
+    private readonly string _ageClock;
+    private readonly long _openedAt = Environment.TickCount64;
     private readonly object _gate = new( );
     private readonly List<IncrementalJournalEvent> _events = [];
+    private readonly int _capacity;
+    private long _onDisk;
+    private StreamReader? _tail;
     private long _checkpoint;
     private FileStream? _ownerLease;
     private bool _unflushed;
@@ -43,7 +51,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
 
     // Specs substitute the flush to count disk flushes and the boot ID to model
     // a restart after a process crash or after an operating-system crash.
-    internal IncrementalEventJournal( string databasePath, Action<FileStream> flushToDisk, string? bootId )
+    internal IncrementalEventJournal( string databasePath, Action<FileStream> flushToDisk, string? bootId, int capacity = 32_768 )
     {
         ArgumentNullException.ThrowIfNull( flushToDisk );
 
@@ -52,8 +60,10 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         _statePath = expanded + ".index-state";
         _ownerPath = expanded + ".index-owner";
         _windowPath = expanded + ".index-window";
+        _capacity = capacity;
         _flushToDisk = flushToDisk;
         _bootId = string.IsNullOrWhiteSpace( bootId ) ? null : bootId;
+        _ageClock = _bootId ?? Guid.NewGuid( ).ToString( "N" );
     }
 
     public bool IsCorrupted { get; private set; }
@@ -67,7 +77,18 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         {
             lock ( _gate )
             {
-                return _events.LongCount( value => value.Sequence > _checkpoint );
+                return _events.Count + _onDisk;
+            }
+        }
+    }
+
+    public long OldestPendingMilliseconds
+    {
+        get
+        {
+            lock ( _gate )
+            {
+                return _events.Count == 0 ? 0 : Environment.TickCount64 - _events[0].QueuedAt;
             }
         }
     }
@@ -155,7 +176,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
             }
 
             _unflushed = true;
-            _events.Add( entry );
+            Remember( entry );
             _journalLines++;
             LastSequence = sequence;
 
@@ -201,8 +222,23 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                 }
             }
 
+            _tail?.Dispose( );
             _ownerLease?.Dispose( );
             _ownerLease = null;
+        }
+    }
+
+    // Bound the additional recovery plan. Entries beyond the captured window
+    // are still pending, including any later overflow. Extractor-only work
+    // covers no filesystem events and therefore takes an empty window.
+    public IncrementalJournalEvent[] CaptureRecovery( int limit, out long checkpoint )
+    {
+        lock ( _gate )
+        {
+            var count = Math.Min( _events.Count, limit );
+            checkpoint = count == 0 ? _checkpoint : _events[count - 1].Sequence;
+
+            return [.. _events.Take( count )];
         }
     }
 
@@ -223,16 +259,18 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     {
         lock ( _gate )
         {
-            _checkpoint = Math.Max( _checkpoint, Math.Min( sequence, LastSequence ) );
+            var next = Math.Max( _checkpoint, Math.Min( sequence, LastSequence ) );
+            WriteState( next, extractorVersion );
+            Refill( next );
+            _checkpoint = next;
             ExtractorVersion = extractorVersion;
-            WriteState( );
             _events.RemoveAll( value => value.Sequence <= _checkpoint );
 
             // A burst is applied one batch at a time. Rewriting the retained
             // events after each batch would copy the burst's tail once per batch;
             // applied lines left in the file are skipped on reading, because the
             // state above already records the checkpoint past them.
-            if ( !NeedsCompaction( ) )
+            if ( _onDisk > 0 || !NeedsCompaction( ) )
             {
                 return;
             }
@@ -306,7 +344,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                 // Lines applied before the last compaction stay in the file.
                 if ( entry.Sequence > _checkpoint )
                 {
-                    _events.Add( entry );
+                    Remember( entry );
                 }
 
                 LastSequence = Math.Max( LastSequence, entry.Sequence );
@@ -318,12 +356,12 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         }
     }
 
-    private void WriteState( )
+    private void WriteState( long checkpoint, string? extractorVersion )
     {
         var temporaryPath = _statePath + AtomicFileNames.TemporarySuffix;
 
-        var content = string.Join( '|', _checkpoint.ToString( CultureInfo.InvariantCulture ), LastSequence.ToString( CultureInfo.InvariantCulture ),
-            IndexStateEncoding.Encode( ExtractorVersion ) );
+        var content = string.Join( '|', checkpoint.ToString( CultureInfo.InvariantCulture ), LastSequence.ToString( CultureInfo.InvariantCulture ),
+            IndexStateEncoding.Encode( extractorVersion ) );
 
         using ( var stream = OpenPrivateFile( temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None ) )
         {
@@ -368,11 +406,12 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         return _events.Count == 0 || IsCorrupted || UnsyncedWindowLost || _journalLines - _events.Count >= _events.Count;
     }
 
-    private static string Serialize( IncrementalJournalEvent entry ) =>
+    private string Serialize( IncrementalJournalEvent entry ) =>
         string.Join( '|', entry.Sequence.ToString( CultureInfo.InvariantCulture ), (( int ) entry.Kind).ToString( CultureInfo.InvariantCulture ),
+            _ageClock, entry.QueuedAt.ToString( CultureInfo.InvariantCulture ),
             IndexStateEncoding.Encode( entry.Path ), IndexStateEncoding.Encode( entry.OldPath ) );
 
-    private static IncrementalJournalEvent? Deserialize( string line )
+    private IncrementalJournalEvent? Deserialize( string line )
     {
         var fields = line.Split( '|' );
         if ( CannotReadEventHeader( fields, out var sequence, out var kindValue ) )
@@ -380,8 +419,18 @@ internal sealed partial class IncrementalEventJournal : IDisposable
             return null;
         }
 
-        return new IncrementalJournalEvent( sequence, ( IncrementalEventKind ) kindValue, IndexStateEncoding.Decode( fields[2] ) ?? string.Empty,
-            IndexStateEncoding.Decode( fields[3] ) );
+        // The monotonic clock survives a process restart on Linux, but not a
+        // reboot. Older records and foreign clocks can only claim time since open.
+        var queued = _openedAt;
+        if ( fields.Length == 6 && fields[2] == _ageClock &&
+             long.TryParse( fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out var saved ) && saved <= Environment.TickCount64 )
+        {
+            queued = saved;
+        }
+
+        return new IncrementalJournalEvent( sequence, ( IncrementalEventKind ) kindValue,
+            IndexStateEncoding.Decode( fields[^2] ) ?? string.Empty, IndexStateEncoding.Decode( fields[^1] ) )
+        { QueuedAt = queued };
     }
 
     private static FileStream OpenPrivateFile( string path, FileMode mode, FileAccess access, FileShare share )
@@ -432,7 +481,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         sequence = default;
         kindValue = default;
 
-        return fields.Length != 4 ||
+        return fields.Length is not (4 or 6) ||
                !long.TryParse( fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out sequence ) ||
                !int.TryParse( fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out kindValue ) ||
                !Enum.IsDefined( ( IncrementalEventKind ) kindValue );

@@ -61,7 +61,8 @@ internal sealed class InotifyWatchLoop : IDisposable
 
     private void Drain( InotifyTreeWatcher watcher, byte[] buffer )
     {
-        while ( !_stopping )
+        // Yield to the other descriptors even when one root never goes idle.
+        for ( var read = 0; read < 4 && !_stopping; read++ )
         {
             var count = _system.Read( watcher.Descriptor, buffer );
             if ( count <= 0 )
@@ -69,6 +70,7 @@ internal sealed class InotifyWatchLoop : IDisposable
                 return;
             }
 
+            var started = Environment.TickCount64;
             try
             {
                 watcher.ProcessEvents( buffer.AsSpan( 0, count ) );
@@ -78,6 +80,10 @@ internal sealed class InotifyWatchLoop : IDisposable
                 // A failure while applying events must not stop watching.
                 // Treat the read as lost so the root is reconciled.
                 watcher.ReportLostEvents( );
+            }
+            finally
+            {
+                watcher.ReportReaderElapsed( Environment.TickCount64 - started );
             }
         }
     }

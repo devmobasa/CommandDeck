@@ -27,7 +27,7 @@ public static partial class Program
                     }
 
                     return ValueTask.FromResult( true );
-                }, ( _, _ ) => ValueTask.FromResult( true ), inotify: system );
+                }, ( _, _, _ ) => ValueTask.FromResult( true ), inotify: system );
 
             await engine.StartAsync( default );
             engine.PauseUntilFullScan( "full-reindex" );
@@ -100,7 +100,7 @@ public static partial class Program
                     }
 
                     return ValueTask.FromResult( true );
-                }, ( roots, _ ) =>
+                }, ( roots, _, _ ) =>
                 {
                     if ( Volatile.Read( ref recovering ) != 0 )
                     {
@@ -189,7 +189,7 @@ public static partial class Program
                     }
 
                     return ValueTask.FromResult( true );
-                }, ( roots, _ ) =>
+                }, ( roots, _, _ ) =>
                 {
                     // The coordinator reports each root after publishing its scan.
                     foreach ( var path in roots )

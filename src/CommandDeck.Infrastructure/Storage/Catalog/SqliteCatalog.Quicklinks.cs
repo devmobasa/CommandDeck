@@ -73,7 +73,7 @@ public sealed partial class SqliteCatalog : IQuicklinkStore
         await InitializeAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var connection = await OpenAsync( cancellationToken )
+        await using var connection = await OpenSettingsWriteAsync( cancellationToken )
             .ConfigureAwait( false );
 
         await using var transaction = connection.BeginTransaction( deferred: false );
