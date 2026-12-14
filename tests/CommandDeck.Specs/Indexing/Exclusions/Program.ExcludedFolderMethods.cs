@@ -9,6 +9,13 @@ public static partial class Program
         await RunAsync( "a user excluded folder leaves search at once, survives restart, and returns when removed", UserExcludedFolderLifecycleAsync );
         await RunAsync( "a user excluded folder hides a nested indexed folder and previews", UserExclusionHidesNestedRootAsync );
         await RunAsync( "a built-in exclusion yields to an indexed folder inside it and can be turned off", BuiltInExclusionYieldsToExplicitRootAsync );
+        await RunAsync( "excluded folder changes purge in bulk and rescan without a full scan", ExcludedFolderChangesSkipTheFullScanAsync );
+        await RunAsync( "an excluded folder change is read before its commit and drops inputs inside it", ExcludedFolderChangeIsPreparedBeforeItsCommitAsync );
+        await RunAsync( "a newly excluded folder drops its watches without walking its parent", ExcludedFolderDropsItsWatchesWithoutAWalkAsync );
+        await RunAsync( "excluding a folder above a root takes a full scan", ExcludingAFolderAboveARootTakesAFullScanAsync );
+        await RunAsync( "a failed excluded folder change records a full scan request", FailedExcludedFolderChangeRecordsTheFullScanAsync );
+        await RunAsync( "built-in folders added by an upgrade rescan alone at the next start", AddedBuiltInFoldersRescanAloneAtStartupAsync );
+        Run( "a saved policy with other changes beside added built-ins still reconciles", SavedPolicyWithOtherChangesStillReconciles );
         await RunAsync( "excluded folder changes reject files, indexed folders, duplicates and unknown ids", ExcludedFolderValidationAsync );
         await RunAsync( "an import without exclusion lists keeps them and empty lists clear them", ExcludedFolderImportCompatibilityAsync );
         await RunAsync( "revealing an index issue refuses an unknown issue", RevealRefusesUnknownIssueAsync );
@@ -78,8 +85,10 @@ public static partial class Program
 
                 Equal( id, edited.Exclusions.Single( value => value.Source == "user" ).Id );
                 await indexer.BackgroundReindex.WaitAsync( TimeSpan.FromSeconds( 10 ) );
-                Equal( 1, (await SearchAsync( catalog, "skippedrow" )).Count );
                 Equal( 0, (await SearchAsync( catalog, "keptrow" )).Count );
+
+                // A folder the edit admits again is rescanned by the watcher.
+                True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "skippedrow" )).Count == 1, TimeSpan.FromSeconds( 10 ) ) );
             }
 
             await using SqliteCatalog reopened = new( options.Storage );
@@ -91,7 +100,7 @@ public static partial class Program
             Equal( kept, listed.Exclusions.Single( value => value.Source == "user" ).Path );
             await restarted.ManageExclusionsAsync( ProtocolOperations.IndexExclusionRemove, null, id, default );
             await restarted.BackgroundReindex.WaitAsync( TimeSpan.FromSeconds( 10 ) );
-            Equal( 1, (await SearchAsync( reopened, "keptrow" )).Count );
+            True( await WaitUntilAsync( async ( ) => (await SearchAsync( reopened, "keptrow" )).Count == 1, TimeSpan.FromSeconds( 10 ) ) );
         }
         finally
         {
@@ -137,6 +146,55 @@ public static partial class Program
         }
     }
 
+    // Excluding a folder removes its rows in bulk and its watches, and removing
+    // the exclusion rescans only that folder: neither change needs a full scan.
+    private static async Task ExcludedFolderChangesSkipTheFullScanAsync( )
+    {
+        var root = CreateCliSpecRoot( );
+
+        try
+        {
+            var files = Directory.CreateDirectory( Path.Combine( root, "files" ) ).FullName;
+            var bulky = Directory.CreateDirectory( Path.Combine( files, "bulky" ) ).FullName;
+            for ( var index = 0; index < 40; index++ )
+            {
+                var folder = Directory.CreateDirectory( Path.Combine( bulky, $"part-{index % 8}", $"leaf-{index}" ) ).FullName;
+                await File.WriteAllTextAsync( Path.Combine( folder, $"bulkyrow{index}.txt" ), "bulkysignal" );
+            }
+
+            await File.WriteAllTextAsync( Path.Combine( files, "steadyrow.txt" ), "steadysignal" );
+            var options = CreateIncrementalIndexOptions( Path.Combine( root, "catalog.db" ), files );
+
+            await using SqliteCatalog catalog = new( options.Storage );
+            await using IndexCoordinator indexer = new( catalog, catalog, options, rootPreferences: catalog.LauncherPreferences );
+            await catalog.InitializeAsync( default );
+            await indexer.ReindexAsync( null, default );
+            Equal( 1, (await SearchAsync( catalog, "bulkyrow39" )).Count );
+            True( indexer.Incremental.SnapshotWatchedDirectories( ).Contains( Path.Combine( bulky, "part-3" ) ) );
+
+            var added = await indexer.ManageExclusionsAsync( ProtocolOperations.IndexExclusionAdd, bulky, null, default );
+            var id = added.Exclusions.Single( value => value.Source == "user" ).Id;
+
+            Equal( 0, (await SearchAsync( catalog, "bulkysignal" )).Count );
+            Equal( 1, (await SearchAsync( catalog, "steadysignal" )).Count );
+            True( !await catalog.RequiresReindexAsync( default ) );
+            True( indexer.BackgroundReindex.IsCompleted );
+            True( !indexer.Incremental.SnapshotWatchedDirectories( ).Any( path => ExcludedFolderPaths.IsSameOrDescendant( bulky, path ) ) );
+            True( (await indexer.InspectAsync( default )).ExclusionDiagnostics.Any( value => value.Reason == "excluded-folder" && value.Rule == bulky ) );
+
+            await indexer.ManageExclusionsAsync( ProtocolOperations.IndexExclusionRemove, null, id, default );
+            True( !await catalog.RequiresReindexAsync( default ) );
+            True( indexer.BackgroundReindex.IsCompleted );
+            True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "bulkyrow39" )).Count == 1, TimeSpan.FromSeconds( 10 ) ) );
+            True( indexer.Incremental.SnapshotWatchedDirectories( ).Contains( Path.Combine( bulky, "part-3" ) ) );
+            Equal( 1, (await SearchAsync( catalog, "steadysignal" )).Count );
+        }
+        finally
+        {
+            Directory.Delete( root, true );
+        }
+    }
+
     private static async Task BuiltInExclusionYieldsToExplicitRootAsync( )
     {
         var root = CreateCliSpecRoot( );
@@ -166,7 +224,7 @@ public static partial class Program
 
             True( !disabled.Exclusions.Single( value => value.Id == "xdg-cache" ).Enabled );
             await indexer.BackgroundReindex.WaitAsync( TimeSpan.FromSeconds( 10 ) );
-            Equal( 1, (await SearchAsync( catalog, "cacherow" )).Count );
+            True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "cacherow" )).Count == 1, TimeSpan.FromSeconds( 10 ) ) );
 
             await indexer.ManageExclusionsAsync( ProtocolOperations.IndexExclusionEnable, null, "xdg-cache", default );
             Equal( 0, (await SearchAsync( catalog, "cacherow" )).Count );

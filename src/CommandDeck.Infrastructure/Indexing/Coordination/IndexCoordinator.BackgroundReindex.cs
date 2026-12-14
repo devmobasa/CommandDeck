@@ -50,9 +50,31 @@ public sealed partial class IndexCoordinator
 
         using FileIndexSource replacement = new( _options.Indexing with { Roots = next }, _options.Privacy, _options.Storage.DatabasePath, folders );
 
-        await store
-            .CommitRootsAsync( after, _files.Exclusions, replacement.Exclusions, reset, cancellationToken, scopeFolders )
-            .ConfigureAwait( false );
+        // A narrower or wider set of excluded folders keeps every root. With no
+        // full scan pending or running, the watcher rescans the changed folders.
+        // The change is prepared first, so the commit asks for a full scan
+        // whenever the watcher cannot take it.
+        var change = CanApplyExcludedFolders( scopeFolders, reset, replacement.Exclusions )
+            ? PrepareExcludedFolders( folders, scopeFolders!, cancellationToken )
+            : null;
+
+        try
+        {
+            await store
+                .CommitRootsAsync( after, _files.Exclusions, replacement.Exclusions, reset, cancellationToken, scopeFolders, requireReindex: change is null )
+                .ConfigureAwait( false );
+        }
+        catch
+        {
+            change?.Files.Dispose( );
+
+            throw;
+        }
+
+        if ( change is not null && await TryApplyExcludedFoldersAsync( change, cancellationToken ).ConfigureAwait( false ) )
+        {
+            return;
+        }
 
         CancelFullScan( );
         _reindexPending = true;
@@ -60,6 +82,30 @@ public sealed partial class IndexCoordinator
         _reindexProgress = null;
         _incremental.PauseUntilFullScan( ReindexRequiredReason );
         ApplyRootPreferences( after, folders );
+
+        // The commit did not ask for the full scan the failed change now needs:
+        // record it, so a stop before the scan finishes still runs one.
+        if ( change is not null )
+        {
+            await store
+                .RequireReindexAsync( CancellationToken.None )
+                .ConfigureAwait( false );
+        }
+    }
+
+    // A changed folder at or above a root would change what the root's own
+    // watch sees, so that change takes a full scan.
+    private bool CanApplyExcludedFolders( IReadOnlyList<string>? scopeFolders, bool reset, IndexExclusionPolicy policy )
+    {
+        if ( scopeFolders is null || reset || _reindexPending || _fullScanLock.CurrentCount == 0 || !_incremental.CanReplaceExcludedFolders )
+        {
+            return false;
+        }
+
+        var roots = policy.ResolveRoots( );
+
+        return !scopeFolders.Any( folder => roots.Any( root => ExcludedFolderPaths.IsSameOrDescendant( folder, root.Boundary.LexicalRoot ) ||
+                                                               ExcludedFolderPaths.IsSameOrDescendant( folder, root.Boundary.CanonicalRoot ) ) );
     }
 
     // Called under the catalog gate. A cancelled generation must reacquire that

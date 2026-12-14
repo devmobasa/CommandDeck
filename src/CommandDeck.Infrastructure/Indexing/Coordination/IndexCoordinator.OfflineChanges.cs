@@ -85,7 +85,7 @@ public sealed partial class IndexCoordinator
             ReportDiagnostic( $"event=index.offline_changes.complete roots={roots.Length} changed={changed} " +
                               $"duration_ms={( long ) elapsed.Elapsed.TotalMilliseconds}" );
 
-            ReturnStartupMemory( );
+            ReturnUnusedMemory( );
         }
         catch ( OperationCanceledException ) when ( cancellationToken.IsCancellationRequested )
         {
@@ -234,15 +234,6 @@ public sealed partial class IndexCoordinator
     private static bool IsVisitedOrPresent( HashSet<string> visited, string path )
     {
         return visited.Contains( path ) || !IndexPathProbe.Missing( path );
-    }
-
-    // The pass loads the stored state of every indexed file, about a hundred
-    // bytes each, and drops it at the end. The collector keeps the freed heap for
-    // reuse, which a daemon that has finished starting never needs; one
-    // compacting collection gives it back to the system.
-    private static void ReturnStartupMemory( )
-    {
-        GC.Collect( GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true );
     }
 
     private bool IndexesNamesOnly( string root )

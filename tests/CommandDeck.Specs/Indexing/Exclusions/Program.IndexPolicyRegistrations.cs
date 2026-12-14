@@ -67,6 +67,9 @@ public static partial class Program
         await RunAsync( "policy snapshot prunes ignored scratch after teardown in either order", ScratchTeardownAsync );
         await RunAsync( "policy snapshots restore folders by their status", PolicySnapshotRestoresFoldersByStatusAsync );
         Run( "policy snapshot rewrites are throttled behind a stale marker", PolicySnapshotRewritesAreThrottledBehindAStaleMarker );
+        Run( "policy stale marker is rewritten in place and old empty markers stay stale", PolicyStaleMarkerIsRewrittenInPlace );
+        Run( "partial policy restore names only the folders whose rules changed", PartialPolicyRestoreNamesOnlyChangedFolders );
+        await RunAsync( "a rule changed while stopped rescans only its folder at start", OfflineRuleChangeRescansOnlyItsFolderAsync );
         Run( "churning home folders are excluded by default", ChurningHomeFoldersAreExcludedByDefault );
         Run( "plain ignore rules match without a regex like Git", GitIgnoreLiteralRulesMatchLikeGit );
         await RunAsync( "repository ignore patterns agree with Git wildmatch semantics", RepositoryIgnorePatternsAgreeWithGitAsync );

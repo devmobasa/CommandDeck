@@ -9,8 +9,99 @@ internal sealed partial class IncrementalEventJournal
     private const int WindowMarkerCharacters = 64;
     private const int MaximumWindowMarkerBytes = 256;
     private const string BootIdPath = "/proc/sys/kernel/random/boot_id";
+    private const int StateRecordCharacters = 96;
 
     private bool _windowOpen;
+
+    // True once the open window has been quiet for idleMilliseconds, or open for
+    // maximumOpenMilliseconds. A window left open by a lost boot is not settled
+    // here: only the reconcile that follows it may close that window.
+    public bool IsSettleDue( long idleMilliseconds, long maximumOpenMilliseconds ) =>
+        MillisecondsUntilSettle( idleMilliseconds, maximumOpenMilliseconds ) == 0;
+
+    // -1 when no window needs settling.
+    public long MillisecondsUntilSettle( long idleMilliseconds, long maximumOpenMilliseconds )
+    {
+        lock ( _gate )
+        {
+            if ( !_windowOpen || UnsyncedWindowLost || _ownerLease is null )
+            {
+                return -1;
+            }
+
+            var now = Environment.TickCount64;
+            var quietFor = idleMilliseconds - (now - _lastWriteAt);
+            var openFor = maximumOpenMilliseconds - (now - _windowOpenedAt);
+
+            return Math.Max( 0, Math.Min( quietFor, openFor ) );
+        }
+    }
+
+    // For a journal without a catalog behind it.
+    public void Settle( )
+    {
+        lock ( _gate )
+        {
+            Settle( _checkpointVersion );
+        }
+    }
+
+    // Flushes every event, the checkpoint and any compaction written in the open
+    // window, then closes it durably. The caller first makes the catalog durable
+    // and passes the checkpoint version it read before doing so. A checkpoint
+    // written since may cover a catalog commit after that sync, so the window
+    // then stays open and the call returns false.
+    public bool Settle( long syncedVersion )
+    {
+        lock ( _gate )
+        {
+            if ( !_windowOpen || UnsyncedWindowLost || _ownerLease is null || syncedVersion != _checkpointVersion )
+            {
+                return false;
+            }
+
+            SettleWindow( );
+
+            return true;
+        }
+    }
+
+    public void Dispose( )
+    {
+        lock ( _gate )
+        {
+            Dispose( _checkpointVersion );
+        }
+    }
+
+    // syncedVersion is the checkpoint version the catalog was made durable at,
+    // as for Settle. When the sync failed or a checkpoint followed it, the open
+    // window makes the next boot reconcile after an operating-system crash.
+    public void Dispose( long syncedVersion )
+    {
+        lock ( _gate )
+        {
+            if ( _ownerLease is not null )
+            {
+                try
+                {
+                    FlushUnsettled( );
+                    if ( syncedVersion == _checkpointVersion )
+                    {
+                        CloseWindow( durable: true );
+                    }
+                }
+                catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
+                {
+                    // The marker stays open: the next start flushes or reconciles.
+                }
+            }
+
+            _tail?.Dispose( );
+            _ownerLease?.Dispose( );
+            _ownerLease = null;
+        }
+    }
 
     private void RecoverWindow( )
     {
@@ -29,17 +120,23 @@ internal sealed partial class IncrementalEventJournal
             return;
         }
 
+        _windowOpen = true;
+        _windowOpenedAt = Environment.TickCount64;
+        _lastWriteAt = _windowOpenedAt;
+
         if ( IsCurrentBoot( marker.Value ) )
         {
-            // Only the process stopped: its writes are still in the page cache.
-            FlushJournal( );
-            WriteWindowMarker( open: false, durable: true );
+            // Only the process stopped: its writes, catalog commits included, are
+            // still in the page cache. The window stays open until the owner makes
+            // the catalog durable and settles it, like any other open window.
+            _unflushed = true;
+            _stateUnflushed = File.Exists( _statePath );
+            _parentUnflushed = true;
 
             return;
         }
 
         UnsyncedWindowLost = true;
-        _windowOpen = true;
     }
 
     // The marker is durable before the first unflushed event is written.
@@ -52,6 +149,36 @@ internal sealed partial class IncrementalEventJournal
 
         WriteWindowMarker( open: true, durable: true );
         _windowOpen = true;
+        _windowOpenedAt = Environment.TickCount64;
+        _lastWriteAt = _windowOpenedAt;
+    }
+
+    private void SettleWindow( )
+    {
+        FlushUnsettled( );
+        CloseWindow( durable: true );
+    }
+
+    private void FlushUnsettled( )
+    {
+        if ( _unflushed )
+        {
+            FlushJournal( );
+            _unflushed = false;
+        }
+
+        if ( _stateUnflushed )
+        {
+            using var stream = OpenPrivateFile( _statePath, FileMode.Open, FileAccess.Write, FileShare.None );
+            _flushToDisk( stream );
+            _stateUnflushed = false;
+        }
+
+        if ( _parentUnflushed )
+        {
+            LinuxDirectoryDurability.FlushParent( _journalPath );
+            _parentUnflushed = false;
+        }
     }
 
     // A closed marker that is lost in a crash only costs an extra reconcile.

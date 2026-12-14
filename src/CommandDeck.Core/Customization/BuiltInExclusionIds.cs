@@ -69,6 +69,8 @@ public static class BuiltInExclusionIds
 
     public const string CodexData = "codex-data";
     public const string ClaudeData = "claude-data";
+    public const string ClaudeState = "claude-state";
+    public const string CodexSystemSkills = "codex-system-skills";
     public const string ClaudeWorktrees = "claude-worktrees";
     public const string GeminiData = "gemini-data";
 

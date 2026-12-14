@@ -6,11 +6,53 @@ namespace CommandDeck;
 internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeStore
 {
     public async ValueTask CommitRootsAsync( IndexRootPreferences preferences, IndexExclusionPolicy previousPolicy, IndexExclusionPolicy policy, bool reset,
-        CancellationToken cancellationToken, IReadOnlyList<string>? scopeFolders = null )
+        CancellationToken cancellationToken, IReadOnlyList<string>? scopeFolders = null, bool requireReindex = true )
     {
         await using var connection = await _settingsWrite( cancellationToken )
             .ConfigureAwait( false );
 
+        // A purge can touch every file row. With the default 2 MiB cache, SQLite
+        // writes the same dirty index pages to the WAL again and again. The
+        // ceiling costs nothing until pages are used, and is restored after.
+        using var settings = connection.CreateCommand( );
+        settings.CommandText = "PRAGMA main.cache_size;";
+        var cache = ( long ) settings.ExecuteScalar( )!;
+        settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size=-{PurgeCacheKibibytes};" );
+        settings.ExecuteNonQuery( );
+
+        try
+        {
+            await CommitRootsCoreAsync( connection, preferences, previousPolicy, policy, reset, scopeFolders, requireReindex, cancellationToken )
+                .ConfigureAwait( false );
+        }
+        finally
+        {
+            settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size={cache}; PRAGMA shrink_memory;" );
+            settings.ExecuteNonQuery( );
+        }
+    }
+
+    private const int PurgeCacheKibibytes = 96 * 1024;
+
+    private const string RequireReindexSql =
+        "INSERT INTO catalog_state(key, value) VALUES('reindex_required', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+
+    public async ValueTask RequireReindexAsync( CancellationToken cancellationToken )
+    {
+        await using var connection = await _settingsWrite( cancellationToken )
+            .ConfigureAwait( false );
+
+        await using var command = connection.CreateCommand( );
+        command.CommandText = RequireReindexSql;
+
+        await command
+            .ExecuteNonQueryAsync( cancellationToken )
+            .ConfigureAwait( false );
+    }
+
+    private async ValueTask CommitRootsCoreAsync( SqliteConnection connection, IndexRootPreferences preferences, IndexExclusionPolicy previousPolicy,
+        IndexExclusionPolicy policy, bool reset, IReadOnlyList<string>? scopeFolders, bool requireReindex, CancellationToken cancellationToken )
+    {
         await using var transaction = ( SqliteTransaction ) await connection
             .BeginTransactionAsync( cancellationToken )
             .ConfigureAwait( false );
@@ -34,11 +76,13 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
         await PurgeRootPolicyAsync( connection, transaction, previousPolicy, policy, scopeFolders, cancellationToken )
             .ConfigureAwait( false );
 
-        await SqliteCatalog
-            .ExecuteNonQueryAsync( connection, transaction,
-                "INSERT INTO catalog_state(key, value) VALUES('reindex_required', '1') " + "ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-                cancellationToken )
-            .ConfigureAwait( false );
+        // An excluded folder change the watcher can rescan needs no full scan.
+        if ( requireReindex )
+        {
+            await SqliteCatalog
+                .ExecuteNonQueryAsync( connection, transaction, RequireReindexSql, cancellationToken )
+                .ConfigureAwait( false );
+        }
 
         await transaction
             .CommitAsync( cancellationToken )
@@ -111,7 +155,33 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
     private static async ValueTask PurgeRootPolicyAsync( SqliteConnection connection, SqliteTransaction transaction, IndexExclusionPolicy previousPolicy,
         IndexExclusionPolicy policy, IReadOnlyList<string>? scopeFolders, CancellationToken cancellationToken )
     {
-        var affected = await ReadAffectedPathsAsync( connection, transaction, scopeFolders, cancellationToken )
+        // A folder the new policy excludes whole loses every row below it in
+        // one statement. Each path otherwise costs four statements, hundreds of
+        // thousands of them for a large folder.
+        List<string>? remaining = null;
+        if ( scopeFolders is not null )
+        {
+            remaining = [];
+            foreach ( var folder in scopeFolders )
+            {
+                if ( IsWhollyExcluded( policy, folder ) )
+                {
+                    await DeleteFolderRowsAsync( connection, transaction, folder, cancellationToken )
+                        .ConfigureAwait( false );
+                }
+                else
+                {
+                    remaining.Add( folder );
+                }
+            }
+
+            if ( remaining.Count == 0 )
+            {
+                return;
+            }
+        }
+
+        var affected = await ReadAffectedPathsAsync( connection, transaction, remaining, cancellationToken )
             .ConfigureAwait( false );
 
         Dictionary<IndexRootOptions, string> identities = [];
@@ -168,6 +238,39 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
                 .ExecuteNonQueryAsync( cancellationToken )
                 .ConfigureAwait( false );
         }
+    }
+
+    // An indexed folder at or below the excluded one keeps its own policy, so
+    // its rows are judged one by one.
+    private static bool IsWhollyExcluded( IndexExclusionPolicy policy, string folder )
+    {
+        return !policy.ShouldObserve( folder ) && !policy
+            .ResolveRoots( )
+            .Any( root => ExcludedFolderPaths.IsSameOrDescendant( folder, root.Boundary.LexicalRoot )
+                || ExcludedFolderPaths.IsSameOrDescendant( folder, root.Boundary.CanonicalRoot ) );
+    }
+
+    private static async ValueTask DeleteFolderRowsAsync( SqliteConnection connection, SqliteTransaction transaction, string folder,
+        CancellationToken cancellationToken )
+    {
+        const string below = "+source_id IN ($files, $config) AND (path = $folder OR (path >= $lower AND path < $upper))";
+        var prefix = Path.TrimEndingDirectorySeparator( folder ) + Path.DirectorySeparatorChar;
+        await using var command = connection.CreateCommand( );
+        command.Transaction = transaction;
+        command.CommandText = $"""
+                               DELETE FROM catalog_fts WHERE rowid IN (SELECT fts_rowid FROM catalog_items WHERE {below});
+                               DELETE FROM catalog_items WHERE {below};
+                               """;
+
+        command.Parameters.AddWithValue( "$files", SourceIds.Files );
+        command.Parameters.AddWithValue( "$config", SourceIds.Configuration );
+        command.Parameters.AddWithValue( "$folder", folder );
+        command.Parameters.AddWithValue( "$lower", prefix );
+        command.Parameters.AddWithValue( "$upper", prefix[..^1] + ( char ) (prefix[^1] + 1) );
+
+        await command
+            .ExecuteNonQueryAsync( cancellationToken )
+            .ConfigureAwait( false );
     }
 
     // Every file and configuration row, or only those at or below the scope

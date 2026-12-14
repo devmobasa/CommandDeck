@@ -20,8 +20,14 @@ internal sealed class IndexPolicyStateStore( string databasePath )
 
     // A full snapshot of a home folder is tens of megabytes. During a burst of new
     // folders every batch observes new inputs, so rewrites wait this long and a
-    // durable stale marker covers the inputs not yet written.
-    private static readonly TimeSpan MinimumRewriteInterval = TimeSpan.FromSeconds( 30 );
+    // durable stale marker covers the inputs not yet written. Each save costs a
+    // few disk flushes; a crash inside the interval costs one reconcile.
+    private static readonly TimeSpan MinimumRewriteInterval = TimeSpan.FromMinutes( 2 );
+
+    // The marker is one small record rewritten in place: marking and clearing it
+    // never creates or deletes a file, so neither flushes the directory.
+    private const string StaleMarker = "stale";
+    private const string CleanMarker = "clean";
 
     private readonly string _path = PathExpansion.Expand( databasePath ) + ".index-policy";
     private readonly string _stalePath = PathExpansion.Expand( databasePath ) + ".index-policy-stale";
@@ -40,9 +46,21 @@ internal sealed class IndexPolicyStateStore( string databasePath )
     // Why the last restore failed, for the startup log; no paths.
     public string? RestoreFailure { get; private set; }
 
-    public bool TryRestoreCurrent( IndexExclusionPolicy policy )
+    // Folders whose rules changed while CommandDeck was stopped. A restore that
+    // allows rescans leaves them for the caller to journal before it saves.
+    public string[] ChangedScopes { get; private set; } = [];
+
+    // Paths of built-in folders an upgrade added; their rescans are among ChangedScopes.
+    public int AddedFolders { get; private set; }
+
+    // More folders than this cost about as much as one full scan.
+    internal const int MaximumChangedScopes = 64;
+
+    public bool TryRestoreCurrent( IndexExclusionPolicy policy, bool allowRescans = false )
     {
         RestoreFailure = null;
+        ChangedScopes = [];
+        AddedFolders = 0;
 
         try
         {
@@ -53,7 +71,7 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 return false;
             }
 
-            if ( File.Exists( _stalePath ) )
+            if ( IsMarkedStale( ) )
             {
                 RestoreFailure = "stale";
 
@@ -62,11 +80,19 @@ internal sealed class IndexPolicyStateStore( string databasePath )
 
             using StreamReader reader = new( _path, Encoding.UTF8 );
             var header = reader.ReadLine( );
+            string[] added = [];
             if ( header != policy.ConfigurationFingerprint )
             {
-                RestoreFailure = header == IncompleteFingerprint ? "incomplete" : "configuration-changed";
+                // Built-in folders an upgrade added rescan alone, as a live change
+                // does, instead of costing a full reconcile.
+                if ( !allowRescans || header is null or IncompleteFingerprint || policy.FoldersAddedSince( header ) is not { } folders )
+                {
+                    RestoreFailure = header == IncompleteFingerprint ? "incomplete" : "configuration-changed";
 
-                return false;
+                    return false;
+                }
+
+                added = folders;
             }
 
             Dictionary<string, PolicyInputStamp> inputs = new( StringComparer.Ordinal );
@@ -88,15 +114,27 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 return false;
             }
 
+            foreach ( var retired in inputs.Values.Where( input => IndexExclusionPolicy.IsRetiredBy( input, added ) ).ToArray( ) )
+            {
+                inputs.Remove( retired.Path );
+            }
+
             var repaired = RemoveMissingTrees( inputs );
-            if ( !policy.RestoreInputsIfCurrent( [.. inputs.Values] ) )
+            string[]? scopes = null;
+            if ( !policy.RestoreInputs( [.. inputs.Values],
+                    changed => allowRescans && (scopes = policy.OfflineChangeScopes( changed, MaximumChangedScopes )) is not null, out var changed ) )
             {
                 RestoreFailure = "input-changed";
 
                 return false;
             }
 
-            if ( repaired )
+            ChangedScopes = [.. (scopes ?? []).Concat( policy.FoldersInsideRoots( added ) ).Distinct( StringComparer.Ordinal )];
+            AddedFolders = added.Length;
+
+            // A changed input or an added folder is saved only after its rescan
+            // is journaled, so this start must not write; the next save does.
+            if ( repaired && changed.Length == 0 && added.Length == 0 )
             {
                 reader.Dispose( );
                 Write( policy, force: true );
@@ -104,9 +142,15 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 return true;
             }
 
-            policy.Inputs.Acknowledge( policy.InputRevision );
-            _savedPolicy = policy;
-            _savedRevision = policy.InputRevision;
+            // With added folders the file still names the previous configuration.
+            if ( !repaired && added.Length == 0 )
+            {
+                policy.Inputs.Acknowledge( policy.InputRevision );
+                _savedPolicy = policy;
+                _savedRevision = policy.InputRevision;
+            }
+
+            policy.Inputs.ObserveChanged( changed.Select( static change => change.Current ) );
 
             return true;
         }
@@ -305,25 +349,56 @@ internal sealed class IndexPolicyStateStore( string databasePath )
             return;
         }
 
-        using ( var stream = new FileStream( _stalePath, FileMode.Create, FileAccess.Write, FileShare.None ) )
+        var created = !File.Exists( _stalePath );
+        WriteMarker( StaleMarker, durable: true );
+        if ( created )
         {
-            stream.Flush( flushToDisk: true );
+            LinuxDirectoryDurability.FlushParent( _stalePath );
         }
 
-        LinuxDirectoryDurability.FlushParent( _stalePath );
         _staleMarked = true;
     }
 
+    // A clean record lost in a crash only costs one reconcile, so it is not flushed.
     private void ClearStale( )
     {
-        if ( !_staleMarked && !File.Exists( _stalePath ) )
+        if ( !_staleMarked && !IsMarkedStale( ) )
         {
             return;
         }
 
-        File.Delete( _stalePath );
-        LinuxDirectoryDurability.FlushParent( _stalePath );
+        WriteMarker( CleanMarker, durable: false );
         _staleMarked = false;
+    }
+
+    // Any content other than the clean record, including the empty file older
+    // versions created, means stale.
+    private bool IsMarkedStale( )
+    {
+        try
+        {
+            return File.Exists( _stalePath ) && File.ReadAllText( _stalePath, Encoding.ASCII ).Trim( ) != CleanMarker;
+        }
+        catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
+        {
+            return true;
+        }
+    }
+
+    private void WriteMarker( string text, bool durable )
+    {
+        var bytes = Encoding.ASCII.GetBytes( text );
+        using var stream = new FileStream( _stalePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None );
+        stream.Write( bytes );
+        if ( stream.Length != bytes.Length )
+        {
+            stream.SetLength( bytes.Length );
+        }
+
+        if ( durable )
+        {
+            stream.Flush( flushToDisk: true );
+        }
     }
 
     private bool MustCompact( IndexExclusionPolicy policy ) =>

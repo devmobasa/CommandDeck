@@ -18,10 +18,13 @@ internal sealed record IncrementalJournalEvent( long Sequence, IncrementalEventK
     public long QueuedAt { get; init; } = Environment.TickCount64;
 }
 
-// Events are written as they arrive but flushed to disk once per debounce
-// window (group commit). A durable window marker records that unflushed events
-// may exist, so an operating-system crash that drops them is detected and
-// reconciled; a process crash keeps them in the page cache.
+// Events, the applied checkpoint and journal compaction are written without
+// flushing to disk while a durable window marker is open. A process crash keeps
+// them in the page cache; an operating-system crash leaves the marker open, and
+// the next boot reconciles. Settle flushes everything and closes the marker once
+// indexing has been quiet for a while, so a burst of batches costs a few disk
+// flushes in total instead of several per batch. On a copy-on-write filesystem
+// each flush also writes filesystem metadata, about 50-130 KiB.
 internal sealed partial class IncrementalEventJournal : IDisposable
 {
     private readonly string _journalPath;
@@ -40,6 +43,14 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     private long _checkpoint;
     private FileStream? _ownerLease;
     private bool _unflushed;
+    private bool _stateUnflushed;
+    private bool _parentUnflushed;
+    private long _lastWriteAt;
+    private long _windowOpenedAt;
+
+    // Counts checkpoint writes. A settle covers the catalog only up to the
+    // version it made durable, so a checkpoint written meanwhile keeps the window open.
+    private long _checkpointVersion;
 
     // Lines in the journal file, applied or not: compaction waits until the
     // applied ones are at least half of them.
@@ -70,6 +81,17 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     public string? ExtractorVersion { get; private set; }
     public long LastSequence { get; private set; }
     public bool UnsyncedWindowLost { get; private set; }
+
+    public long CheckpointVersion
+    {
+        get
+        {
+            lock ( _gate )
+            {
+                return _checkpointVersion;
+            }
+        }
+    }
 
     public long PendingCount
     {
@@ -176,55 +198,12 @@ internal sealed partial class IncrementalEventJournal : IDisposable
             }
 
             _unflushed = true;
+            _lastWriteAt = Environment.TickCount64;
             Remember( entry );
             _journalLines++;
             LastSequence = sequence;
 
             return sequence;
-        }
-    }
-
-    // Closes the current window with one flush of every event written in it.
-    public void Commit( )
-    {
-        lock ( _gate )
-        {
-            if ( CannotFlush( ) )
-            {
-                return;
-            }
-
-            FlushJournal( );
-            _unflushed = false;
-            CloseWindow( durable: false );
-        }
-    }
-
-    public void Dispose( )
-    {
-        lock ( _gate )
-        {
-            if ( _ownerLease is not null )
-            {
-                try
-                {
-                    if ( _unflushed )
-                    {
-                        FlushJournal( );
-                        _unflushed = false;
-                    }
-
-                    CloseWindow( durable: true );
-                }
-                catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
-                {
-                    // The marker stays open: the next start flushes or reconciles.
-                }
-            }
-
-            _tail?.Dispose( );
-            _ownerLease?.Dispose( );
-            _ownerLease = null;
         }
     }
 
@@ -260,11 +239,17 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         lock ( _gate )
         {
             var next = Math.Max( _checkpoint, Math.Min( sequence, LastSequence ) );
+
+            // The checkpoint is written without a flush, so a durable window
+            // must cover it, as it covers unflushed events.
+            OpenWindow( );
             WriteState( next, extractorVersion );
+            _checkpointVersion++;
             Refill( next );
             _checkpoint = next;
             ExtractorVersion = extractorVersion;
             _events.RemoveAll( value => value.Sequence <= _checkpoint );
+            _lastWriteAt = Environment.TickCount64;
 
             // A burst is applied one batch at a time. Rewriting the retained
             // events after each batch would copy the burst's tail once per batch;
@@ -275,15 +260,32 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                 return;
             }
 
-            RewriteJournal( );
+            var reconciled = IsCorrupted || UnsyncedWindowLost;
+            if ( _events.Count == 0 && !reconciled )
+            {
+                // Every line is applied: empty the file in place. A crash that
+                // keeps old lines only replays nothing, as the checkpoint covers them.
+                TruncateJournal( );
 
-            // The rewrite flushed every retained event, and the caller has
-            // reconciled whatever a lost window or a corrupt line left behind.
-            _unflushed = false;
+                return;
+            }
+
+            RewriteJournal( );
+            if ( !reconciled )
+            {
+                return;
+            }
+
+            // The caller has reconciled whatever a lost window or a corrupt line
+            // left behind. The window stays open, now for this boot, so the next
+            // settle makes the catalog durable before it closes the window.
+            if ( UnsyncedWindowLost )
+            {
+                WriteWindowMarker( open: true, durable: true );
+                UnsyncedWindowLost = false;
+            }
+
             IsCorrupted = false;
-            var lostWindowReconciled = UnsyncedWindowLost;
-            UnsyncedWindowLost = false;
-            CloseWindow( durable: lostWindowReconciled );
         }
     }
 
@@ -298,6 +300,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         {
             var fields = File
                 .ReadAllText( _statePath, Encoding.UTF8 )
+                .TrimEnd( ' ' )
                 .Split( '|' );
 
             if ( !TryReadCheckpoint( fields, out var last ) )
@@ -356,26 +359,62 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         }
     }
 
+    // One fixed-length record rewritten in place with a single write: a process
+    // crash cannot leave it torn, and no rename or directory flush is needed.
     private void WriteState( long checkpoint, string? extractorVersion )
     {
-        var temporaryPath = _statePath + AtomicFileNames.TemporarySuffix;
-
         var content = string.Join( '|', checkpoint.ToString( CultureInfo.InvariantCulture ), LastSequence.ToString( CultureInfo.InvariantCulture ),
             IndexStateEncoding.Encode( extractorVersion ) );
 
+        if ( content.Length > StateRecordCharacters )
+        {
+            WriteStateAtomically( content );
+
+            return;
+        }
+
+        var created = !File.Exists( _statePath );
+        var bytes = Encoding.UTF8.GetBytes( content.PadRight( StateRecordCharacters ) );
+        using ( var stream = OpenPrivateFile( _statePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None ) )
+        {
+            stream.Write( bytes );
+            if ( stream.Length != bytes.Length )
+            {
+                stream.SetLength( bytes.Length );
+            }
+        }
+
+        _stateUnflushed = true;
+        _parentUnflushed |= created;
+    }
+
+    private void WriteStateAtomically( string content )
+    {
+        var temporaryPath = _statePath + AtomicFileNames.TemporarySuffix;
         using ( var stream = OpenPrivateFile( temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None ) )
         {
             using ( StreamWriter writer = new( stream, Encoding.UTF8, leaveOpen: true ) )
             {
                 writer.Write( content );
                 writer.Flush( );
-                _flushToDisk( stream );
             }
         }
 
         File.Move( temporaryPath, _statePath, overwrite: true );
         EnsurePrivateMode( _statePath );
-        LinuxDirectoryDurability.FlushParent( _statePath );
+        _stateUnflushed = true;
+        _parentUnflushed = true;
+    }
+
+    private void TruncateJournal( )
+    {
+        using ( var stream = OpenPrivateFile( _journalPath, FileMode.Open, FileAccess.Write, FileShare.Read ) )
+        {
+            stream.SetLength( 0 );
+        }
+
+        _unflushed = true;
+        _journalLines = 0;
     }
 
     private void RewriteJournal( )
@@ -391,13 +430,13 @@ internal sealed partial class IncrementalEventJournal : IDisposable
                 }
 
                 writer.Flush( );
-                _flushToDisk( stream );
             }
         }
 
         File.Move( temporaryPath, _journalPath, overwrite: true );
         EnsurePrivateMode( _journalPath );
-        LinuxDirectoryDurability.FlushParent( _journalPath );
+        _unflushed = true;
+        _parentUnflushed = true;
         _journalLines = _events.Count;
     }
 
@@ -437,7 +476,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     {
         FileStreamOptions options = CreateJournalFileOptions( mode, access, share );
 
-        if ( OperatingSystem.IsLinux( ) )
+        if ( OperatingSystem.IsLinux( ) && mode is not (FileMode.Open or FileMode.Truncate) )
         {
             options.UnixCreateMode = FilePermissions.PrivateFile;
         }
@@ -460,11 +499,6 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     private static bool ShouldCreatePrivateDirectory( bool directoryExists )
     {
         return !directoryExists && OperatingSystem.IsLinux( );
-    }
-
-    private bool CannotFlush( )
-    {
-        return !_unflushed || _ownerLease is null;
     }
 
     private bool TryReadCheckpoint( string[] fields, out long last )

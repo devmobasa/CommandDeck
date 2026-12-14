@@ -75,12 +75,20 @@ internal sealed partial class IndexPolicyInputs
             lock ( _observationLock )
             {
                 var started = Stopwatch.GetTimestamp( );
+                // Keep the exact key separate so deleting "work" never walks all
+                // its "work-*" siblings. Paths cannot contain a NUL character.
+                foreach ( var (path, control) in _pruneOrder.GetViewBetween( (directory, null), (directory + '\0', null) ) )
+                {
+                    token.ThrowIfCancellationRequested( );
+                    candidates.Add( control ?? path );
+                }
+
                 // '0' immediately follows '/' in ordinal order.
-                var range = _pruneOrder.GetViewBetween( (directory, null), (directory.TrimEnd( '/' ) + "0", null) );
+                var range = _pruneOrder.GetViewBetween( (prefix, null), (directory.TrimEnd( '/' ) + "0", null) );
                 foreach ( var (path, control) in range )
                 {
                     token.ThrowIfCancellationRequested( );
-                    if ( path == directory || path.StartsWith( prefix, StringComparison.Ordinal ) )
+                    if ( path.StartsWith( prefix, StringComparison.Ordinal ) )
                     {
                         candidates.Add( control ?? path );
                     }
@@ -153,6 +161,16 @@ internal sealed partial class IndexExclusionPolicy
 {
     internal IndexPolicyInputs Inputs => _inputs;
 
+    // Cache-tag checks can observe a directory before a hidden-name or glob
+    // rule rejects it. Retire that observation without journaling a private path.
+    internal void ForgetRejectedDirectory( string path )
+    {
+        if ( _inputs.ObservedDirectory( path ) && IndexPathProbe.Missing( path ) )
+        {
+            PruneInputs( [path], [], CancellationToken.None );
+        }
+    }
+
     // A missing control file can still be an input of another live worktree.
     // Its scope, rather than the location of the file, owns that registration.
     public void PruneInputs( HashSet<string> scopes, HashSet<string> excluded, CancellationToken token )
@@ -162,7 +180,7 @@ internal sealed partial class IndexExclusionPolicy
             return;
         }
 
-        var roots = GetCanonicalRoots( );
+        var roots = excluded.Count == 0 ? [] : GetCanonicalRoots( );
         _inputs.Prune( [.. scopes, .. excluded], Obsolete, Retired, _repository.Forget, token );
 
         bool Retired( string file, string scope )
@@ -184,7 +202,7 @@ internal sealed partial class IndexExclusionPolicy
 
         bool Obsolete( string path )
         {
-            if ( WithinScope( path, scopes ) && IndexPathProbe.Missing( path ) )
+            if ( WithinScope( path, scopes ) && IndexPathProbe.Missing( path, directory: _inputs.ObservedDirectory( path ) ) )
             {
                 return true;
             }

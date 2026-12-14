@@ -101,10 +101,10 @@ public sealed partial class IndexCoordinator
             await staged
                 .ReplacePathsAsync( changes, cancellationToken )
                 .ConfigureAwait( false );
-            var scopes = changes.Where( change => change.RemoveDescendants &&
-                (change.ScanDirectory || _files.Exclusions.Inputs.ObservedDirectory( change.Path )) );
-
-            _files.PruneInputs( scopes.Select( static change => change.Path ), cancellationToken );
+            // The parent itself may never have been observed. The ordered policy
+            // lookup also finds descendants and scopes owned by external controls.
+            var scopes = changes.Where( static change => change.RemoveDescendants ).Select( static change => change.Path );
+            _files.PruneInputs( scopes, cancellationToken );
 
             return;
         }

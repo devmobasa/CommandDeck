@@ -310,7 +310,9 @@ public sealed partial class IndexCoordinator
 
     private static bool BuiltInLocationExists( BuiltInExclusion exclusion, string folder, string home )
     {
-        if ( !Directory.Exists( folder ) )
+        // A folder rule can name a file, such as Claude Code's ~/.claude.json.
+        var exists = exclusion.Kind == BuiltInExclusionKind.Folder ? Path.Exists( folder ) : Directory.Exists( folder );
+        if ( !exists )
         {
             return false;
         }

@@ -11,21 +11,23 @@ internal static class IndexPathProbe
 {
     // Exists returns false for access errors too. Only a confirmed absence
     // permits cleanup of a path that traversal could not inspect.
-    public static bool Missing( string path ) => Probe( path ) == IndexPathState.Absent;
+    public static bool Missing( string path, bool directory = false ) => Probe( path, directory ) == IndexPathState.Absent;
     public static bool Unavailable( string path ) => Probe( path ) == IndexPathState.Inaccessible;
 
-    private static IndexPathState Probe( string path )
+    private static IndexPathState Probe( string path, bool directory = false )
     {
         if ( OperatingSystem.IsLinux( ) )
         {
-            return LinuxMountIdentity.Probe( path );
+            return LinuxMountIdentity.Probe( path, directory );
         }
 
         try
         {
-            _ = File.GetAttributes( path );
+            var attributes = File.GetAttributes( path );
 
-            return IndexPathState.Present;
+            return directory && (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0
+                ? IndexPathState.Absent
+                : IndexPathState.Present;
         }
         catch ( Exception error ) when ( error is FileNotFoundException or DirectoryNotFoundException )
         {

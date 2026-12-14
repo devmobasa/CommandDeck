@@ -205,7 +205,9 @@ shell does not count; exclude that folder yourself instead.
 | Location | Holds | Stays searchable |
 |---|---|---|
 | `$CODEX_HOME` (`~/.codex`) | Codex sessions, history, caches and state | `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `hooks.json`, `skills`, `prompts`, `rules`, `agents` |
+| `$CODEX_HOME/skills/.system` | Skills Codex installs and refreshes itself | |
 | `$CLAUDE_CONFIG_DIR` (`~/.claude`) | Claude Code transcripts, file history, caches and state | `CLAUDE.md`, `settings.json`, `settings.local.json`, `keybindings.json`, `skills`, `agents`, `commands`, `output-styles`, `hooks`, `rules`, `themes` |
+| `~/.claude.json` | Claude Code app state, rewritten while it runs. With `CLAUDE_CONFIG_DIR` set, the file is in that folder instead | |
 | `**/.claude/worktrees` | Claude Code worktrees inside projects | |
 
 **Containers**
@@ -251,10 +253,14 @@ cannot exclude the home folder or a folder above it, a file, or a folder that
 is itself indexed; disable that one in Indexed folders instead. Up to 32 folders
 of 512 characters each are accepted, and every built-in can be switched.
 
-A change applies like an indexed folder change: one SQLite transaction stores it,
-removes rows below the folder from Search and Home at once, and requests a full
-reindex, which also restores rows when a folder is included again. Previews and
-AI attachments follow the same exclusions. JSONC is never changed.
+One SQLite transaction stores a change and removes rows below a newly excluded
+folder from Search and Home at once. The watcher then rescans only the changed
+folders, which restores rows when a folder is included again, and no full
+reindex runs. A full reindex still follows a change to an app cache rule, a
+change next to a linked indexed folder, a folder at or above an indexed folder,
+or a change made while a full scan is pending or running. Previews and AI
+attachments follow the same exclusions.
+JSONC is never changed.
 
 ```bash
 commanddeck index exclusions [--json]
@@ -270,8 +276,9 @@ settings under `indexRoots`; `index import` restores them, and an older export
 without them keeps the current exclusions. Reset customizations clears your
 folders and turns the built-ins back to their defaults.
 
-The first start after an upgrade that changes the built-in list reconciles the
-index: until that full scan publishes, search can still return rows from newly
+The first start after an upgrade that adds one or two built-in folders rescans
+only those folders. Any other change to the built-in list reconciles the index:
+until that full scan publishes, search can still return rows from newly
 excluded folders.
 
 ## Top Matches rollout switch
@@ -718,7 +725,10 @@ Set either default switch to false on a root to disable that layer.
 The same policy covers full and scoped scans, direct updates, and previews.
 Watcher events in excluded trees are dropped before journal writes. Ignore and
 project-marker changes reconcile existing catalog and content rows; saved rule
-fingerprints also detect changes made while the daemon was stopped. With
+fingerprints also detect changes made while the daemon was stopped, and the next
+start rescans only the folders those rules govern. A change at an indexed folder
+itself, a rule file with no known folder, or changes in more than 64 folders
+rescan everything instead. With
 incremental indexing disabled, run `commanddeck reindex` to apply file changes;
 a restart alone does not rescan roots.
 Configuration changes require a daemon restart.
@@ -739,11 +749,10 @@ additional stored entries remain counted until checked or rescanned.
 Entries with a root or relative path at the 512-character storage cap remain unchecked because the path may be truncated.
 Private entries have no stored path to check, so they remain unchanged until
 the next full scan or `commanddeck reindex`. New exclusions appear after a scan
-records them.
+records them; a changed excluded folder is recorded at once.
 
-`commanddeck status --json` includes `ignoredEventCount` in its incremental
-status, and scan reports count discovered,
-indexed, and skipped entries. A pruned directory counts as one skipped entry;
+`commanddeck index status --json` reports rejected events in
+`indexing.ignoredEventCount`. Scan reports count discovered, indexed and skipped entries. A pruned directory counts as one skipped entry;
 its contents are not enumerated. On Linux, native watches follow the same
 directory admission rules as indexing. Explicit nested roots have their own
 watch coverage, even below a directory skipped by a parent root.
@@ -782,23 +791,50 @@ and scoped resume scans use the normal write budget. A single move remains
 atomic and can exceed the budget during commit or checkpoint. Lost-event
 recovery has a separate, higher budget.
 
-Use `commanddeck status --json` to check `indexing.pendingEventCount` and
-`indexing.activity.oldestPendingMilliseconds` while a backlog drains.
-Queue age includes time waiting on disk and survives a restart on the same
-Linux boot. For older journals or a different boot, age starts when the
-daemon opens the journal.
-`indexing.activity` also reports watcher failures, recovery reason and root IDs,
-policy input count and policy bytes written. `indexing.publication` tracks path
-updates, including unchanged entries, search mutations and time spent pacing
-background work. Compare snapshots from the same process. `stageBytes` counts
-additional space occupied by temporary SQLite pages and `walPagesWritten`
-estimates page writes from SQLite's cache counters. `cacheSpills` counts
-dirty cache pages spilled during publication. For large background
-transactions, compare the WAL frames seen at passive checkpoints
-(`checkpointFrames`) with the frames already copied (`checkpointedFrames`).
-An old reader can keep frames pending across several checkpoints. These
-cumulative observations can count the same frames again. Neither counter
-measures physical device traffic.
+Run `commanddeck index status` for watch coverage, maintenance and cumulative
+indexing totals. Each root's `indexedItemCount` is the number of items at
+its last root scan. Incremental edits can change the live count.
+
+`commanddeck index status --json` prints one object with `source`, `processId`,
+`startedAt` and `indexing`. For `source: "daemon"`, compare counters only
+when both the PID and start time match. For `source: "local"`, both identity
+fields are null. To require a live daemon, use
+`commanddeck index status --json --socket "$XDG_RUNTIME_DIR/commanddeck.sock"`.
+The command fails if that socket is unavailable. The separate
+`commanddeck status` command constructs its own runtime.
+
+Watch `indexing.pendingEventCount` and `indexing.activity.oldestPendingMilliseconds`
+while a backlog drains. Queue age includes time waiting on disk and survives a
+restart on the same Linux boot. For older journals or a different boot, age
+starts when the daemon opens the journal.
+
+Under `indexing.activity`, the following totals accumulate over the process
+lifetime, except for the current input count.
+
+| Field | Meaning |
+|---|---|
+| `received`, `applied` | Events before admission and journal events applied, respectively. A rule change can produce multiple journal events. |
+| `coalesced` | The sum of events minus path requests in each batch, with negative differences counted as zero. |
+| `policyChanges` | Events that triggered a rule refresh. |
+| `policyBytes`, `policyInputs` | Bytes written to policy snapshots and the current number of observed policy inputs. |
+| `kernelOverflows`, `lostSignals` | Kernel watch queue overflows and all reported lost signals, including those overflows. |
+
+Under `indexing.publication`, compare changes in these counters across samples.
+
+| Field | Meaning |
+|---|---|
+| `directoryScans`, `inspected`, `unchanged` | Directory scans, entries examined and entries that needed no update. |
+| `inserted`, `updated`, `removed` | Catalog row changes from staged path publications. Full generations have separate counters. |
+| `searchMutations` | Changes to the full-text search index. |
+| `stageBytes`, `stageWrittenBytes` | Temporary page space added and staging write budget charges. Scattered writes round up to 4 KiB. |
+| `walPagesWritten`, `cacheSpills` | SQLite cache writes during staged publication, in pages, and dirty cache pages spilled. |
+| `estimatedWalBytes` | Write-ahead log estimate used to admit work to the write budget. |
+| `pacingMilliseconds` | Time spent deliberately delaying background writes. |
+| `checkpointFrames`, `checkpointedFrames` | Sums of frames seen and frames already copied at each passive checkpoint. Repeated attempts can count frames again. |
+| `remainingCheckpointFrames` | Backlog at the latest checkpoint. An old reader can keep frames pending. |
+
+Multiplying `walPagesWritten` by SQLite's page size estimates page payload.
+None of these counters measures physical device traffic.
 
 Watchers only observe a running daemon. On start, the runtime that owns the
 event journal compares each previously scanned, watched, unpaused root with the

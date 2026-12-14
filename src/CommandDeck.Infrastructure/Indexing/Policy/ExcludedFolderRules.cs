@@ -256,6 +256,33 @@ public sealed class ExcludedFolderRules
         !string.Equals( before.PatternKey, after.PatternKey, StringComparison.Ordinal );
 
     // The folders whose coverage differs between two rule sets, in both forms.
+    // The built-in rules an upgrade may have added: each one, and each pair.
+    internal IEnumerable<HashSet<string>> AddedRuleCandidates( )
+    {
+        var ids = Rules
+            .Where( static rule => !rule.IsUser )
+            .Select( static rule => rule.Id )
+            .Distinct( StringComparer.Ordinal )
+            .ToArray( );
+
+        for ( var first = 0; first < ids.Length; first++ )
+        {
+            yield return [ids[first]];
+
+            for ( var second = first + 1; second < ids.Length; second++ )
+            {
+                yield return [ids[first], ids[second]];
+            }
+        }
+    }
+
+    internal string FingerprintWithout( IReadOnlySet<string> ids ) => ComputeFingerprint( RulesWithout( ids ), PatternKey );
+
+    internal ExcludedFolderRules Without( IReadOnlySet<string> ids ) =>
+        new( RulesWithout( ids ), NameRules, ScopeRules, TransientFilesId, CacheDirectoryTagsId );
+
+    private ExcludedFolderRule[] RulesWithout( IReadOnlySet<string> ids ) => [.. Rules.Where( rule => rule.IsUser || !ids.Contains( rule.Id ) )];
+
     internal static IReadOnlyList<string> ChangedFolders( ExcludedFolderRules before, ExcludedFolderRules after )
     {
         var previous = before.Rules.ToHashSet( );

@@ -11,7 +11,8 @@ public static partial class Program
                                  commanddeck daemon [--config PATH] [--socket PATH]
                                  commanddeck bridge [--socket PATH]
                                  commanddeck reindex [--scope full|root|directory|file] [--root ID] [--path PATH]
-                                 commanddeck index status|pause|resume [--root ID]
+                                 commanddeck index status [--json] [--socket PATH] [--config PATH]
+                                 commanddeck index pause|resume [--root ID]
                                  commanddeck search QUERY [--limit N] [--json]
                                  commanddeck extensions help                      (local packages through the running daemon)
                                  commanddeck pick [--prompt TEXT] [--label-tab] [--index] < choices.txt

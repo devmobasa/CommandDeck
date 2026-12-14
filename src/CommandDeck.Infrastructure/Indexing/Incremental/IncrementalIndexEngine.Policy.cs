@@ -231,7 +231,7 @@ internal sealed partial class IncrementalIndexEngine
             }
 
             await SavePolicyStateAsync( cancellationToken ).ConfigureAwait( false );
-            _journal.AdvanceCheckpoint( checkpoint, ContentExtractor.ExtractorVersion );
+            AdvanceJournal( checkpoint );
 
             lock ( _statusLock )
             {

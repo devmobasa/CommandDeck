@@ -85,6 +85,75 @@ public sealed partial class IndexCoordinator
         _incremental.ReplaceRoots( files.Exclusions );
     }
 
+    // The committed purge already matches the new folders. A failure here
+    // falls back to a full scan, which the caller then starts.
+    // Reads the current policy inputs into the new source before the commit.
+    // Null when the change needs a full scan.
+    private PreparedExclusions? PrepareExcludedFolders( ExcludedFolderRules folders, IReadOnlyList<string> changed, CancellationToken cancellationToken )
+    {
+        var indexing = _options.Indexing with { Roots = [.. _options.Indexing.Roots] };
+        var files = new FileIndexSource( indexing, _options.Privacy, _options.Storage.DatabasePath, folders );
+        PreparedExclusions? prepared = null;
+
+        try
+        {
+            var change = _incremental.PrepareExcludedFolders( files.Exclusions, changed, cancellationToken );
+            prepared = change is null ? null : new PreparedExclusions( files, folders, changed, change );
+            if ( prepared is null )
+            {
+                ReportDiagnostic( "event=index.exclusions.applied mode=full reason=policy-inputs" );
+            }
+        }
+        catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
+        {
+            ReportDiagnostic( $"event=index.exclusions.applied mode=full error_type={exception.GetType( ).Name}", IndexDiagnosticSeverity.Warning );
+        }
+        finally
+        {
+            if ( prepared is null )
+            {
+                files.Dispose( );
+            }
+        }
+
+        return prepared;
+    }
+
+    private sealed record PreparedExclusions( FileIndexSource Files, ExcludedFolderRules Folders, IReadOnlyList<string> Changed, ExcludedFolderChange Change );
+
+    private async ValueTask<bool> TryApplyExcludedFoldersAsync( PreparedExclusions prepared, CancellationToken cancellationToken )
+    {
+        var files = prepared.Files;
+        var changed = prepared.Changed;
+        var previous = _files;
+        files.CarryDiagnostics( previous.SnapshotDiagnostics( ), changed );
+        _files = files;
+        _folderRules.Publish( prepared.Folders );
+
+        try
+        {
+            _incremental.ApplyExcludedFolders( prepared.Change, _lifetime.Token );
+            ReportDiagnostic( $"event=index.exclusions.applied mode=incremental folders={changed.Count}" );
+        }
+        catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or OperationCanceledException )
+        {
+            ReportDiagnostic( $"event=index.exclusions.applied mode=full error_type={exception.GetType( ).Name}", IndexDiagnosticSeverity.Warning );
+            _incremental.ReplaceRoots( files.Exclusions );
+
+            return false;
+        }
+        finally
+        {
+            previous.Dispose( );
+        }
+
+        await _catalog
+            .ReplaceExclusionDiagnosticsAsync( files.SnapshotDiagnostics( ), cancellationToken )
+            .ConfigureAwait( false );
+
+        return true;
+    }
+
     private static ExcludedFolderRules CreateFolderRules( IndexRootPreferences preferences ) =>
         ExcludedFolderRules.Create( preferences.BuiltInExclusionOverrides, preferences.ExcludedFolders );
 

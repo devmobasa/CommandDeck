@@ -443,6 +443,8 @@ sqlite3 ~/.local/state/commanddeck/commanddeck.db \
   ".backup '$HOME/.local/state/commanddeck/db-backups/commanddeck.db'"
 ```
 
+Once the new version has worked reliably for a while, you can delete the backup.
+
 To roll back, stop the service, restore that copy over `commanddeck.db`, and
 install the earlier build.
 

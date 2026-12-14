@@ -195,10 +195,19 @@ internal sealed partial class IndexPolicyInputs
         }
     }
 
-    public bool RestoreIfCurrent( IReadOnlyList<PolicyInputStamp> stamps, CancellationToken cancellationToken = default )
+    public bool RestoreIfCurrent( IReadOnlyList<PolicyInputStamp> stamps, CancellationToken cancellationToken = default ) =>
+        RestoreCurrent( stamps, static _ => false, out _, cancellationToken );
+
+    // Inputs that changed since the snapshot come back in changed, with their
+    // current fingerprints, and accept decides whether the rest is restored.
+    // Only the unchanged inputs are observed here: the caller records the
+    // changed ones once it has arranged to rescan what they govern.
+    public bool RestoreCurrent( IReadOnlyList<PolicyInputStamp> stamps, Func<IReadOnlyList<PolicyInputChange>, bool> accept,
+        out PolicyInputChange[] changed, CancellationToken cancellationToken = default )
     {
         Dictionary<string, CachedMarkers> markers = new( StringComparer.Ordinal );
         Dictionary<string, CachedText> texts = new( StringComparer.Ordinal );
+        List<PolicyInputChange> different = [];
 
         foreach ( var stamp in stamps )
         {
@@ -206,13 +215,23 @@ internal sealed partial class IndexPolicyInputs
             var current = ReadCurrentFingerprint( stamp, markers, texts );
             if ( !string.Equals( current, stamp.Fingerprint, StringComparison.Ordinal ) )
             {
-                return false;
+                different.Add( new PolicyInputChange( stamp with { Fingerprint = current, Version = null, MarkerNames = null },
+                    ChangedMarkerNames( stamp, markers ) ) );
             }
         }
 
-        // Startup then walks the same directories and rule files, so a current
-        // snapshot keeps what it read. A stale one keeps nothing: its rules may
-        // now exclude paths the walk never asks for again.
+        changed = [.. different];
+        if ( changed.Length > 0 && !accept( changed ) )
+        {
+            changed = [];
+
+            return false;
+        }
+
+        // Startup then walks the same directories and rule files, and all of
+        // them were read just now, so the snapshot keeps what it read. A
+        // rejected one keeps nothing: the full scan that follows reads it all.
+        HashSet<string> skipped = changed.Select( static change => change.Current.Path ).ToHashSet( StringComparer.Ordinal );
         foreach ( (var path, var cached) in markers )
         {
             _directories[path] = cached;
@@ -226,15 +245,44 @@ internal sealed partial class IndexPolicyInputs
         foreach ( var stamp in stamps )
         {
             cancellationToken.ThrowIfCancellationRequested( );
-            Observe( stamp.Path, stamp.Directory, stamp.Fingerprint );
-
-            foreach ( var scope in stamp.Scopes )
+            if ( !skipped.Contains( stamp.Path ) )
             {
-                RegisterControlFile( stamp.Path, scope );
+                ObserveStamp( stamp );
             }
         }
 
         return true;
+    }
+
+    // The marker names a folder gained or lost, when its saved names are known.
+    private static string[]? ChangedMarkerNames( PolicyInputStamp saved, Dictionary<string, CachedMarkers> markers )
+    {
+        if ( !saved.Directory || saved.MarkerNames is not { } before || !markers.TryGetValue( saved.Path, out var current ) )
+        {
+            return null;
+        }
+
+        return [.. before.Where( name => !current.Names.Contains( name ) ).Concat( current.Names.Where( name => !before.Contains( name ) ) )];
+    }
+
+    // Records inputs that changed while CommandDeck was stopped once the
+    // snapshot is acknowledged, so the next save appends them.
+    public void ObserveChanged( IEnumerable<PolicyInputStamp> stamps )
+    {
+        foreach ( var stamp in stamps )
+        {
+            ObserveStamp( stamp );
+        }
+    }
+
+    private void ObserveStamp( PolicyInputStamp stamp )
+    {
+        Observe( stamp.Path, stamp.Directory, stamp.Fingerprint );
+
+        foreach ( var scope in stamp.Scopes )
+        {
+            RegisterControlFile( stamp.Path, scope );
+        }
     }
 
     internal static bool IsMarkerName( string name ) =>
@@ -424,6 +472,11 @@ internal sealed partial class IndexPolicyInputs
 }
 
 internal sealed record PolicyText( string Text, string Fingerprint, string? Error );
+
+// An input that changed while CommandDeck was stopped, with its current
+// fingerprint and, for a folder whose saved names are known, the marker
+// names it gained or lost.
+internal sealed record PolicyInputChange( PolicyInputStamp Current, string[]? ChangedMarkers );
 
 internal sealed record PolicyInputStamp( string Path, bool Directory, string Fingerprint )
 {

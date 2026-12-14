@@ -5,5 +5,8 @@ namespace CommandDeck;
 internal interface IIndexRootChangeStore
 {
     ValueTask CommitRootsAsync( IndexRootPreferences preferences, IndexExclusionPolicy previousPolicy, IndexExclusionPolicy policy, bool reset,
-        CancellationToken cancellationToken, IReadOnlyList<string>? scopeFolders = null );
+        CancellationToken cancellationToken, IReadOnlyList<string>? scopeFolders = null, bool requireReindex = true );
+
+    // For a change committed without a full scan request that then needed one.
+    ValueTask RequireReindexAsync( CancellationToken cancellationToken );
 }

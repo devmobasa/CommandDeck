@@ -45,11 +45,13 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
         RestoreMaintenanceState( _maintenanceStateStore.Read( ) );
 
         _incremental = new IncrementalIndexEngine( options, _files.Exclusions, ApplyPathsAsync, ReconcileAsync,
-            budget: (catalog as SqliteCatalog)?.WriteBudget );
+            budget: (catalog as SqliteCatalog)?.WriteBudget, syncCatalog: (catalog as SqliteCatalog) is { } sqlite ? sqlite.SyncAsync : null );
     }
 
     public ValueTask StartAsync( CancellationToken cancellationToken ) =>
         StartCoreAsync( reconcilePolicy: true, cancellationToken );
+
+    internal IncrementalIndexEngine Incremental => _incremental;
 
     // Specs await this to observe the background policy reconciliation.
     internal Task PolicyReconciliation => _disabledPolicyTask ?? Task.CompletedTask;
@@ -412,9 +414,11 @@ public sealed partial class IndexCoordinator : IIndexCoordinator
     private void ReportStartupReconciliation( )
     {
         var status = _incremental.GetStatus( );
+        var rescans = _incremental.PolicyRestoreRescans;
 
         ReportDiagnostic( $"event=index.startup_state reconcile={status.ReconciliationReason ?? "none"} reindex_pending={_reindexPending} " +
-                          $"policy_restore={_incremental.PolicyRestoreFailure ?? "current"}" );
+                          $"policy_restore={_incremental.PolicyRestoreFailure ?? (rescans > 0 ? "partial" : "current")} policy_rescans={rescans} " +
+                          $"policy_added_folders={_incremental.PolicyRestoreAddedFolders}" );
     }
 
     public async ValueTask DisposeAsync( )

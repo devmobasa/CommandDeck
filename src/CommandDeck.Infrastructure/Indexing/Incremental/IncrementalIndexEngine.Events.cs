@@ -46,9 +46,11 @@ internal sealed partial class IncrementalIndexEngine
                     RecordAccepted( IncrementalEventKind.PolicyChanged, scope, null );
                 }
 
-                // Refreshing the old rule scope does not index a rename's new
-                // destination. Preserve both sides of the normal rename below.
-                if ( kind != IncrementalEventKind.Rename )
+                // A nested repository rescan misses siblings of that repository.
+                // Keep the normal admission check for an uncovered deletion and
+                // for both sides of a rename.
+                if ( kind != IncrementalEventKind.Rename &&
+                     (kind != IncrementalEventKind.Delete || scopes.Any( scope => IndexExclusionPolicy.IsWithin( path, scope ) )) )
                 {
                     return;
                 }
@@ -56,6 +58,16 @@ internal sealed partial class IncrementalIndexEngine
 
             var accepted = _exclusions.ShouldObserve( path );
             var oldAccepted = oldPath is not null && _exclusions.ShouldObserve( oldPath );
+            if ( !accepted && kind == IncrementalEventKind.Delete )
+            {
+                _exclusions.ForgetRejectedDirectory( path );
+            }
+
+            if ( oldPath is not null && !oldAccepted )
+            {
+                _exclusions.ForgetRejectedDirectory( oldPath );
+            }
+
             if ( IsOutsideAcceptedPaths( accepted, oldAccepted ) )
             {
                 Interlocked.Increment( ref _ignoredEventCount );
@@ -126,8 +138,7 @@ internal sealed partial class IncrementalIndexEngine
     {
         while ( !cancellationToken.IsCancellationRequested )
         {
-            await _signal
-                .WaitAsync( cancellationToken )
+            await WaitForWorkAsync( cancellationToken )
                 .ConfigureAwait( false );
 
             await DebounceAsync( cancellationToken )
@@ -139,7 +150,6 @@ internal sealed partial class IncrementalIndexEngine
                 await Task.Delay( TimeSpan.FromMilliseconds( delay ), cancellationToken ).ConfigureAwait( false );
             }
 
-            CommitJournalWindow( );
             var batch = CapturePendingBatch( );
             if ( batch is not null )
             {
@@ -154,20 +164,6 @@ internal sealed partial class IncrementalIndexEngine
                     throw;
                 }
             }
-        }
-    }
-
-    // One disk flush covers every event recorded during the debounce window.
-    private void CommitJournalWindow( )
-    {
-        try
-        {
-            _journal.Commit( );
-        }
-        catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
-        {
-            RequireReconciliation( JournalWriteFailedReason );
-            SetError( exception.Message );
         }
     }
 
@@ -267,7 +263,7 @@ internal sealed partial class IncrementalIndexEngine
             }
 
             // The applied batch already saved the policy state under the catalog gate.
-            _journal.AdvanceCheckpoint( pending[^1].Sequence, ContentExtractor.ExtractorVersion );
+            AdvanceJournal( pending[^1].Sequence );
 
             lock ( _statusLock )
             {

@@ -84,6 +84,119 @@ internal sealed partial class IndexExclusionPolicy
             .ToArray( );
     }
 
+    // The folders to rescan for inputs that changed while CommandDeck was
+    // stopped, or null when a full scan is required or cheaper: a rule file
+    // with no known scope, a change at or above a root, or too many folders.
+    // It reads only paths, so judging a restore observes nothing.
+    public string[]? OfflineChangeScopes( IReadOnlyList<PolicyInputChange> inputs, int maximumScopes )
+    {
+        HashSet<string> scopes = new( StringComparer.Ordinal );
+        var roots = ResolveRoots( );
+
+        foreach ( var input in inputs )
+        {
+            foreach ( var scope in InputScopes( input ) ?? [null] )
+            {
+                if ( scope is null || roots.Any( root => ContainsRoot( scope, root.Boundary ) ) )
+                {
+                    return null;
+                }
+
+                if ( roots.Any( root => root.Boundary.Contains( scope ) ) )
+                {
+                    scopes.Add( Path.TrimEndingDirectorySeparator( scope ) );
+                }
+            }
+        }
+
+        // A repository rule names every folder below it; the outermost cover the rest.
+        var outermost = scopes
+            .Where( scope => !HasAncestorIn( scope, scopes ) )
+            .ToArray( );
+
+        return outermost.Length > maximumScopes ? null : outermost;
+    }
+
+    // The folders of built-in rules added since a snapshot of the given
+    // configuration, as an upgrade adds one or two. A candidate leaves those
+    // rules out and must reproduce the saved fingerprint exactly. Null when
+    // none does, or when a folder lies at or above a root.
+    public string[]? FoldersAddedSince( string fingerprint )
+    {
+        foreach ( var ids in _folders.AddedRuleCandidates( ) )
+        {
+            if ( !string.Equals( HashConfiguration( _folders.FingerprintWithout( ids ) ), fingerprint, StringComparison.Ordinal ) )
+            {
+                continue;
+            }
+
+            var folders = ExcludedFolderRules.ChangedFolders( _folders.Without( ids ), _folders );
+            var roots = ResolveRoots( );
+
+            return folders.Any( folder => roots.Any( root => ContainsRoot( folder, root.Boundary ) ) ) ? null : [.. folders];
+        }
+
+        return null;
+    }
+
+    // The folders a rescan can reach: those inside a root.
+    public string[] FoldersInsideRoots( IEnumerable<string> folders )
+    {
+        var roots = ResolveRoots( );
+
+        return folders
+            .Where( folder => roots.Any( root => root.Boundary.Contains( folder ) ) )
+            .ToArray( );
+    }
+
+    // An input at or below a newly excluded folder governs nothing that stays
+    // indexed, unless it is a rule file for a folder outside them.
+    internal static bool IsRetiredBy( PolicyInputStamp input, string[] excluded ) =>
+        IsInsideAny( input.Path, excluded ) && (input.Directory || input.Scopes.All( scope => IsInsideAny( scope, excluded ) ));
+
+    private static bool IsInsideAny( string path, string[] folders ) =>
+        folders.Any( folder => ExcludedFolderPaths.IsSameOrDescendant( folder, path ) );
+
+    private static bool HasAncestorIn( string path, HashSet<string> scopes )
+    {
+        for ( var parent = Path.GetDirectoryName( path ); !string.IsNullOrEmpty( parent ); parent = Path.GetDirectoryName( parent ) )
+        {
+            if ( scopes.Contains( parent ) )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The same folders a live change to the input rescans.
+    private static string?[]? InputScopes( PolicyInputChange change )
+    {
+        var input = change.Current;
+        if ( input.Directory )
+        {
+            // A cache tag or a Python environment excludes the folder itself, so
+            // its parent rescans; other markers govern only what lies below.
+            return change.ChangedMarkers is { } names && !names.Any( ExcludesOwnFolder )
+                ? [input.Path]
+                : [Path.GetDirectoryName( input.Path )];
+        }
+
+        if ( input.Scopes.Length > 0 )
+        {
+            return input.Scopes;
+        }
+
+        // A cache tag registers no scope; its tagged folder's parent rescans.
+        return ExcludesOwnFolder( Path.GetFileName( input.Path ) )
+            ? [Path.GetDirectoryName( Path.GetDirectoryName( input.Path ) )]
+            : null;
+    }
+
+    private static bool ExcludesOwnFolder( string name ) =>
+        name is IndexingConstants.CacheDirectoryTag or IndexingConstants.PythonEnvironmentMarker;
+
     public string[] ExternalControlDirectories( )
     {
         return ExternalControlFiles( )

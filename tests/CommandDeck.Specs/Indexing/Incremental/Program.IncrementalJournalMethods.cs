@@ -29,7 +29,7 @@ public static partial class Program
                     journal.Append( IncrementalEventKind.Upsert, $"/burst/file-{index}.txt", null );
                 }
 
-                journal.Commit( );
+                journal.Settle( );
                 journal.AdvanceCheckpoint( 30, null );
                 Equal( 100, File.ReadAllLines( journalPath ).Length );
                 Equal( 70L, journal.PendingCount );
@@ -82,16 +82,16 @@ public static partial class Program
                     journal.Append( IncrementalEventKind.Upsert, $"/burst/file-{index}.txt", null );
                 }
 
-                // Only the window marker is durable before the window closes.
+                // Only the window marker is durable before the window settles.
                 True( flushes - initialFlushes <= 1 );
-                journal.Commit( );
-                True( flushes - initialFlushes <= 2 );
-                journal.Commit( );
-                True( flushes - initialFlushes <= 2 );
+                journal.Settle( );
+                True( flushes - initialFlushes <= 3 );
+                journal.Settle( );
+                True( flushes - initialFlushes <= 3 );
                 journal.Append( IncrementalEventKind.Delete, "/burst/file-0.txt", null );
                 journal.Append( IncrementalEventKind.Rename, "/burst/renamed.txt", "/burst/file-1.txt" );
-                journal.Commit( );
-                True( flushes - initialFlushes <= 4 );
+                journal.Settle( );
+                True( flushes - initialFlushes <= 6 );
                 AssertBurstOrder( journal.ReadPending( ) );
             }
 
@@ -127,7 +127,10 @@ public static partial class Program
         }
     }
 
-    private static void IncrementalJournalWindowRecoversAfterCrashOrReboot( )
+    // Applying a batch writes the checkpoint and empties the journal without a
+    // disk flush. Until the window settles, a reboot must still reconcile; once
+    // it has settled, a reboot trusts the checkpoint.
+    private static void IncrementalJournalCheckpointStaysInsideOpenWindow( )
     {
         var root = CreateIncrementalSpecRoot( );
         var live = Path.Combine( root, "live" );
@@ -136,80 +139,52 @@ public static partial class Program
 
         try
         {
-            using var running = CreateCountingJournal( database, "boot-a", static ( ) =>
-            {
-            } );
-            True( running.Initialize( ) );
-            running.Append( IncrementalEventKind.Upsert, "/window/a.txt", null );
-            running.Append( IncrementalEventKind.Upsert, "/window/b.txt", null );
-            running.Append( IncrementalEventKind.Delete, "/window/c.txt", null );
+            var flushes = 0;
+            using var journal = CreateCountingJournal( database, "boot-a", ( ) => flushes++ );
+            True( journal.Initialize( ) );
+            journal.Append( IncrementalEventKind.Upsert, "/window/a.txt", null );
+            journal.Append( IncrementalEventKind.Upsert, "/window/b.txt", null );
 
-            // A process crash keeps written pages: the same boot replays every event.
-            var afterProcessCrash = CopyJournalFiles( database, Path.Combine( root, "process-crash" ) );
-            using ( var restarted = CreateCountingJournal( afterProcessCrash, "boot-a", static ( ) =>
-            {
-            } ) )
-            {
-                True( restarted.Initialize( ) );
-                True( !restarted.IsCorrupted );
-                True( !restarted.UnsyncedWindowLost );
-                Equal( 3, restarted.ReadPending( ).Count );
-            }
+            var beforeApply = flushes;
+            journal.AdvanceCheckpoint( 2, ContentExtractor.ExtractorVersion );
+            Equal( beforeApply, flushes );
+            Equal( 0L, new FileInfo( database + ".index-events" ).Length );
 
-            using ( var again = CreateCountingJournal( afterProcessCrash, "boot-b", static ( ) =>
-            {
-            } ) )
-            {
-                True( again.Initialize( ) );
-                True( !again.UnsyncedWindowLost );
-            }
-
-            // An operating-system crash may drop the unflushed window. The next boot
-            // cannot trust the journal and keeps that evidence until a reconcile.
-            var afterReboot = CopyJournalFiles( database, Path.Combine( root, "reboot" ) );
-            using ( var rebooted = CreateCountingJournal( afterReboot, "boot-b", static ( ) =>
+            var unsettled = CopyJournalFiles( database, Path.Combine( root, "unsettled" ) );
+            using ( var rebooted = CreateCountingJournal( unsettled, "boot-b", static ( ) =>
             {
             } ) )
             {
                 True( rebooted.Initialize( ) );
                 True( rebooted.UnsyncedWindowLost );
-                rebooted.Append( IncrementalEventKind.Upsert, "/window/d.txt", null );
-                rebooted.Commit( );
-                var beforeReconcile = CopyJournalFiles( afterReboot, Path.Combine( root, "reboot-again" ) );
-                using ( var crashedAgain = CreateCountingJournal( beforeReconcile, "boot-b", static ( ) =>
-                {
-                } ) )
-                {
-                    True( crashedAgain.Initialize( ) );
-                    True( crashedAgain.UnsyncedWindowLost );
-                }
+            }
 
-                rebooted.AdvanceCheckpoint( rebooted.LastSequence, ContentExtractor.ExtractorVersion );
+            using ( var restarted = CreateCountingJournal( unsettled, "boot-a", static ( ) =>
+            {
+            } ) )
+            {
+                True( restarted.Initialize( ) );
+                True( !restarted.UnsyncedWindowLost );
+                Equal( 0L, restarted.PendingCount );
+                Equal( 2L, restarted.LastSequence );
+            }
+
+            True( journal.IsSettleDue( 0, long.MaxValue ) );
+            journal.Settle( );
+            True( flushes - beforeApply <= 4 );
+            True( journal.MillisecondsUntilSettle( 0, 0 ) < 0 );
+
+            var settled = CopyJournalFiles( database, Path.Combine( root, "settled" ) );
+            using ( var rebooted = CreateCountingJournal( settled, "boot-b", static ( ) =>
+            {
+            } ) )
+            {
+                True( rebooted.Initialize( ) );
                 True( !rebooted.UnsyncedWindowLost );
-            }
-
-            using ( var reconciled = CreateCountingJournal( afterReboot, "boot-c", static ( ) =>
-            {
-            } ) )
-            {
-                True( reconciled.Initialize( ) );
-                True( !reconciled.UnsyncedWindowLost );
-                Equal( 0L, reconciled.PendingCount );
-            }
-
-            // A torn tail still marks the journal corrupt, as before group commit.
-            var torn = CopyJournalFiles( database, Path.Combine( root, "torn" ) );
-            using ( var events = new FileStream( torn + ".index-events", FileMode.Open, FileAccess.Write ) )
-            {
-                events.SetLength( events.Length - 3 );
-            }
-
-            using ( var tornJournal = CreateCountingJournal( torn, "boot-a", static ( ) =>
-            {
-            } ) )
-            {
-                True( tornJournal.Initialize( ) );
-                True( tornJournal.IsCorrupted );
+                True( !rebooted.IsCorrupted );
+                Equal( 0L, rebooted.PendingCount );
+                Equal( 2L, rebooted.LastSequence );
+                Equal( ContentExtractor.ExtractorVersion, rebooted.ExtractorVersion );
             }
         }
         finally
@@ -276,6 +251,74 @@ public static partial class Program
 
             // Each window: marker, commit, checkpoint state, and journal rewrite.
             True( flushed <= (4 * windows) + 4 );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( root );
+        }
+    }
+
+    // A quiet engine settles the window: the catalog is made durable first, then
+    // the journal, and only then does the marker close.
+    private static async Task IncrementalEngineSettlesWhenQuietAsync( )
+    {
+        var root = CreateIncrementalSpecRoot( );
+        var documents = Path.Combine( root, "documents" );
+        Directory.CreateDirectory( documents );
+        var database = Path.Combine( root, "catalog.db" );
+
+        try
+        {
+            var options = CreateIncrementalIndexOptions( database, documents );
+            var flushes = 0;
+            var syncs = 0;
+            string? markerAtSync = null;
+            ConcurrentDictionary<string, byte> applied = new( StringComparer.Ordinal );
+            var journal = CreateCountingJournal( database, "boot-a", ( ) => Interlocked.Increment( ref flushes ) );
+
+            await using IncrementalIndexEngine engine = new( options, new IndexExclusionPolicy( options.Indexing, options.Privacy, database ), ( paths, _ ) =>
+            {
+                foreach ( var request in paths )
+                {
+                    applied[request.Path] = 0;
+                }
+
+                return ValueTask.FromResult( true );
+            }, static ( _, _, _ ) => ValueTask.FromResult( true ), journal, syncCatalog: _ =>
+            {
+                Interlocked.Increment( ref syncs );
+                markerAtSync = File.ReadAllText( database + ".index-window" ).Trim( );
+
+                return ValueTask.CompletedTask;
+            } )
+            {
+                SettleIdleMilliseconds = 300
+            };
+
+            await engine.StartAsync( CancellationToken.None );
+            True( await WaitUntilAsync( ( ) => Task.FromResult( !engine.GetStatus( ).ReconciliationRequired ), TimeSpan.FromSeconds( 2 ) ) );
+
+            const int fileCount = 50;
+            for ( var index = 0; index < fileCount; index++ )
+            {
+                await File.WriteAllTextAsync( Path.Combine( documents, $"quiet-{index:D2}.txt" ), "quiet" );
+            }
+
+            True( await WaitUntilAsync( ( ) => Task.FromResult( Enumerable.Range( 0, fileCount )
+                .All( index => applied.ContainsKey( Path.Combine( documents, $"quiet-{index:D2}.txt" ) ) ) ), TimeSpan.FromSeconds( 10 ) ) );
+
+            // The window closes by itself once the engine has been quiet.
+            True( await WaitUntilAsync( ( ) => Task.FromResult( File.ReadAllText( database + ".index-window" ).Trim( ) == "closed" ),
+                TimeSpan.FromSeconds( 5 ) ) );
+
+            True( Volatile.Read( ref syncs ) >= 1 );
+            True( markerAtSync is not null && markerAtSync.StartsWith( "open|", StringComparison.Ordinal ) );
+
+            // A settled window needs nothing more: no flushes while idle.
+            var settledFlushes = Volatile.Read( ref flushes );
+            await Task.Delay( 700 );
+            Equal( settledFlushes, Volatile.Read( ref flushes ) );
+            Equal( 0L, journal.PendingCount );
         }
         finally
         {

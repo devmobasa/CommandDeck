@@ -188,11 +188,15 @@ internal static class BuiltInExclusionCatalog
         {
             Keep = ["config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "skills", "prompts", "rules", "agents"]
         },
+        Folder( Ids.CodexSystemSkills, Categories.Agents, ExclusionBase.CodexHome, "skills/.system", "Skills Codex installs and refreshes itself" ),
         new( Ids.ClaudeData, Categories.Agents, ExclusionBase.ClaudeHome, "", "Claude Code transcripts, file history, caches and state", true )
         {
             Keep = ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings.json", "skills", "agents", "commands", "output-styles", "hooks",
                 "rules", "themes"]
         },
+        // Without CLAUDE_CONFIG_DIR, Claude Code keeps this state file in the home
+        // folder and replaces it often while it runs.
+        Folder( Ids.ClaudeState, Categories.Agents, ExclusionBase.Home, ".claude.json", "Claude Code app state, rewritten while it runs" ),
         new( Ids.ClaudeWorktrees, Categories.Agents, ExclusionBase.Home, "", "Claude Code worktrees inside projects", true )
         {
             Kind = BuiltInExclusionKind.NamedFolder,

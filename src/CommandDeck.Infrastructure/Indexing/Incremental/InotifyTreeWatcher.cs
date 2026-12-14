@@ -27,7 +27,7 @@ internal sealed partial class InotifyTreeWatcher
     private const int TooManyInstances = 24;
 
     private readonly IInotifySystem _system;
-    private readonly IndexExclusionPolicy _policy;
+    private IndexExclusionPolicy _policy;
     private readonly CanonicalPathBoundary _boundary;
     private readonly IndexRootOptions _options;
     private readonly bool _namesOnly;
@@ -177,7 +177,12 @@ internal sealed partial class InotifyTreeWatcher
         }
     }
 
-    // Adds watches for directories a policy change admitted below a path.
+    // An excluded folder change keeps the watches; a refresh of each changed
+    // folder's parent then adds or removes the ones below it.
+    internal void ReplacePolicy( IndexExclusionPolicy policy ) => Volatile.Write( ref _policy, policy );
+
+    // Adds watches for directories a policy change admitted below a path, and
+    // removes those it excluded among the children of each walked directory.
     public void Refresh( string path, CancellationToken token = default )
     {
         WatchNode? node;
@@ -430,6 +435,20 @@ internal sealed partial class InotifyTreeWatcher
 
     private static string CanonicalPath( WatchNode node ) =>
         node.CanonicalOverride ?? Path.Join( CanonicalPath( node.Parent! ), node.Name );
+
+    // A folder the policy now excludes takes the watches below it. Everything
+    // below an excluded folder is excluded too, so nothing is walked.
+    internal void RemoveWatchedSubtree( string path )
+    {
+        lock ( _gate )
+        {
+            var node = FindDeepestNode( path );
+            if ( node?.Parent is not null && string.Equals( ReportedPath( node ), path, StringComparison.Ordinal ) )
+            {
+                RemoveSubtree( node, removeWatches: true );
+            }
+        }
+    }
 
     private WatchNode? FindDeepestNode( string path )
     {

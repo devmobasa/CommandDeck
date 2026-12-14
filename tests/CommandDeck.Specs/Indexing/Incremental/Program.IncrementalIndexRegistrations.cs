@@ -4,6 +4,12 @@ public static partial class Program
 {
     private static async Task RunIncrementalIndexRegistrationsAsync( )
     {
+        await RunAsync( "transient files avoid catalog writes while replacements and deletes publish", TransientFileBatchAsync );
+        await RunAsync( "deletion policy retires a moved tree containing a repository", ( ) => NestedRepositoryMoveAsync( watch: false ) );
+        await RunAsync( "deletion policy handles a watched move out with nested controls", ( ) => NestedRepositoryMoveAsync( watch: true ) );
+        await RunAsync( "deletion policy prunes unobserved parents", ( ) => RemovedTreeInputsAsync( RemovedTree.UnobservedParent ) );
+        await RunAsync( "deletion policy retires directories replaced by files", ( ) => RemovedTreeInputsAsync( RemovedTree.ReplacementFile ) );
+        await RunAsync( "deletion policy forgets rejected hidden directories", ( ) => RemovedTreeInputsAsync( RemovedTree.Hidden ) );
         await RunAsync( "exclusion listing omits a deleted file and preserves existing and redacted entries",
             ( ) => ExclusionListingOmitsMissingPathsAsync( directory: false, renamed: null ) );
 
@@ -201,9 +207,13 @@ public static partial class Program
         Run( "incremental journal commits an event burst with a bounded number of flushes", IncrementalJournalGroupCommitsBursts );
         Run( "incremental journal bounds its memory across replay and restart", BoundedJournalReplay );
         Run( "incremental journal compacts only once half of it is applied", IncrementalJournalCompactsOnlyOnceHalfIsApplied );
+        Run( "incremental journal keeps an unflushed checkpoint inside an open window", IncrementalJournalCheckpointStaysInsideOpenWindow );
         Run( "incremental journal window survives a crash and reconciles after a reboot", IncrementalJournalWindowRecoversAfterCrashOrReboot );
+        Run( "incremental journal refuses to settle over a later checkpoint", IncrementalJournalSettleRefusesALaterCheckpoint );
 
         await RunAsync( "incremental engine flushes the journal once per debounce window", IncrementalEngineFlushesOncePerDebounceWindowAsync );
+        await RunAsync( "incremental engine settles the journal window once quiet, after the catalog", IncrementalEngineSettlesWhenQuietAsync );
+        await RunAsync( "incremental engine syncs the catalog before closing a recovered window", IncrementalEngineSyncsTheCatalogForARecoveredWindowAsync );
         await RunAsync( "a journal window lost across a reboot reconciles the index", LostJournalWindowReconcilesAfterRebootAsync );
         await RunAsync( "a failed offline root does not abandon later roots", OfflineRootFailureDoesNotAbandonLaterRootsAsync );
         await RunAsync( "restart applies files created modified and deleted while stopped", RestartAppliesChangesMadeWhileStoppedAsync );

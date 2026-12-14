@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CommandDeck;
 
 public static class IndexProgressStages
@@ -95,6 +97,12 @@ public sealed class ProviderHealthStatus
     public string? Detail { get; init; }
     public string? Remediation { get; init; }
 }
+
+public sealed record IndexStatusResult(
+    string Source,
+    [property: JsonIgnore( Condition = JsonIgnoreCondition.Never )] int? ProcessId,
+    [property: JsonIgnore( Condition = JsonIgnoreCondition.Never )] DateTimeOffset? StartedAt,
+    IncrementalIndexStatus Indexing );
 
 public sealed class RuntimeStatusSnapshot
 {

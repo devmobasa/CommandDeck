@@ -169,6 +169,22 @@ public sealed partial class FileIndexSource
         return false;
     }
 
+    // An excluded folder change applied without a full scan keeps the earlier
+    // sample and records each changed folder as a scan would.
+    internal void CarryDiagnostics( IReadOnlyList<IndexExclusionDiagnostic> previous, IReadOnlyList<string> folders )
+    {
+        ReplaceDiagnostics( previous );
+        foreach ( var folder in folders )
+        {
+            ClearScopeDiagnostics( folder );
+            if ( Exclusions.FindRoot( folder ) is { } root &&
+                 Exclusions.Match( root.Boundary, root.Options, folder, folder, directory: true ) is { } exclusion )
+            {
+                RecordDiagnostic( root.Boundary, folder, exclusion.Reason, exclusion.Rule );
+            }
+        }
+    }
+
     private void ClearScopeDiagnostics( string path ) => _diagnostics.RemoveAll( diagnostic =>
         diagnostic.RelativePath != IndexingConstants.RedactedDiagnosticPath &&
         Path.IsPathFullyQualified( diagnostic.Root ) &&

@@ -54,27 +54,40 @@ public sealed partial class IndexCoordinator
 
             _fullScanCancellation = scan;
 
-            using var files = _files.CreateScanSource( _options.Indexing with { Roots = [.. _options.Indexing.Roots] }, _options.Privacy,
+            FileIndexSource? files = _files.CreateScanSource( _options.Indexing with { Roots = [.. _options.Indexing.Roots] }, _options.Privacy,
                 _options.Storage.DatabasePath );
 
-            _indexLock.Release( );
-            locked = false;
+            ReindexReport report;
 
-            // Discovery and extraction run outside the catalog gate. Enumeration
-            // reacquires it before the staged generation can publish any row.
-            var report = await BuildGenerationAsync( files, async ( ) =>
-                {
-                    await _indexLock
-                        .WaitAsync( token )
-                        .ConfigureAwait( false );
+            try
+            {
+                _indexLock.Release( );
+                locked = false;
 
-                    locked = true;
-                    token.ThrowIfCancellationRequested( );
-                }, progress, background, token )
-                .ConfigureAwait( false );
+                // Discovery and extraction run outside the catalog gate. Enumeration
+                // reacquires it before the staged generation can publish any row.
+                report = await BuildGenerationAsync( files, async ( ) =>
+                    {
+                        await _indexLock
+                            .WaitAsync( token )
+                            .ConfigureAwait( false );
+
+                        locked = true;
+                        token.ThrowIfCancellationRequested( );
+                    }, progress, background, token )
+                    .ConfigureAwait( false );
+            }
+            finally
+            {
+                // This method's state would keep the scan source, and all it
+                // gathered, alive past the collection below.
+                files.Dispose( );
+                files = null;
+            }
 
             _reindexPending = false;
             _reindexError = null;
+            ReturnUnusedMemory( );
 
             return report;
         }
@@ -98,6 +111,15 @@ public sealed partial class IndexCoordinator
                 _fullScanLock.Release( );
             }
         }
+    }
+
+    // A full generation and the offline pass hold the state of every indexed
+    // file at once, hundreds of megabytes on a home folder, and drop it at the
+    // end. The collector keeps the freed heap for reuse, which a daemon that is
+    // back to small batches never needs; one compacting collection returns it.
+    private static void ReturnUnusedMemory( )
+    {
+        GC.Collect( GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true );
     }
 
     private async ValueTask<ReindexReport> BuildGenerationAsync( FileIndexSource files, Func<Task> acquirePublication, IProgress<IndexProgress>? progress,

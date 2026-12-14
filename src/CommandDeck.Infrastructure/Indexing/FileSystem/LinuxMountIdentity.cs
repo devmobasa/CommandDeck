@@ -113,13 +113,17 @@ internal static partial class LinuxMountIdentity
 
     // A cache key for policy inputs: any change to the entry's type, identity,
     // size, content time, or status time yields a different version.
-    internal static IndexPathState Probe( string path )
+    internal static IndexPathState Probe( string path, bool directory )
     {
         const int noEntry = 2;
         const int notDirectory = 20;
-        if ( Statx( LinuxConstants.AtCurrentDirectory, path, AtSymlinkNoFollow, StatxType, out _ ) == 0 )
+        if ( Statx( LinuxConstants.AtCurrentDirectory, path, AtSymlinkNoFollow, StatxType, out var buffer ) == 0 )
         {
-            return IndexPathState.Present;
+            // A regular file can replace a directory between deletion and
+            // publication. Keep symbolic links and entries with unknown type.
+            return directory && (buffer.Mask & StatxType) != 0 && (buffer.Mode & FileTypeMask) == RegularFileType
+                ? IndexPathState.Absent
+                : IndexPathState.Present;
         }
 
         return Marshal.GetLastPInvokeError( ) is noEntry or notDirectory ? IndexPathState.Absent : IndexPathState.Inaccessible;

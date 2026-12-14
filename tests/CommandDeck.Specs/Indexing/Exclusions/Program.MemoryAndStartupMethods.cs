@@ -51,17 +51,17 @@ public static partial class Program
             True( policy.ShouldObserve( Path.Combine( root, "first" ) ) );
             IndexPolicyStateStore store = new( options.Storage.DatabasePath );
             store.Write( policy );
-            True( !File.Exists( stale ) );
+            True( !IsPolicyMarkedStale( stale ) );
 
             Directory.CreateDirectory( Path.Combine( root, "second", "deeper" ) );
             True( policy.ShouldObserve( Path.Combine( root, "second", "deeper" ) ) );
             store.Write( policy );
 
-            True( File.Exists( stale ) );
+            True( IsPolicyMarkedStale( stale ) );
             True( !new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
 
             store.Flush( policy );
-            True( !File.Exists( stale ) );
+            True( !IsPolicyMarkedStale( stale ) );
             True( new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
         }
         finally
@@ -71,6 +71,47 @@ public static partial class Program
 
         IndexExclusionPolicy Fresh( ) => new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
     }
+
+    // The marker is rewritten in place; only its "clean" record means current.
+    // An empty file, as older versions wrote it, still means stale.
+    private static void PolicyStaleMarkerIsRewrittenInPlace( )
+    {
+        var sandbox = CreateIncrementalSpecRoot( );
+        var root = Path.Combine( sandbox, "root" );
+        Directory.CreateDirectory( Path.Combine( root, "first" ) );
+        var options = DeveloperIndexOptions( Path.Combine( sandbox, "catalog.db" ), root );
+        var stale = options.Storage.DatabasePath + ".index-policy-stale";
+
+        try
+        {
+            IndexExclusionPolicy policy = new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+            True( policy.ShouldObserve( Path.Combine( root, "first" ) ) );
+            IndexPolicyStateStore store = new( options.Storage.DatabasePath );
+            store.Write( policy );
+            Directory.CreateDirectory( Path.Combine( root, "second" ) );
+            True( policy.ShouldObserve( Path.Combine( root, "second" ) ) );
+            store.Write( policy );
+            True( IsPolicyMarkedStale( stale ) );
+
+            store.Flush( policy );
+            True( File.Exists( stale ) );
+            Equal( "clean", File.ReadAllText( stale ) );
+            True( new IndexPolicyStateStore( options.Storage.DatabasePath ).TryRestoreCurrent( Fresh( ) ) );
+
+            File.WriteAllText( stale, "" );
+            IndexPolicyStateStore legacy = new( options.Storage.DatabasePath );
+            True( !legacy.TryRestoreCurrent( Fresh( ) ) );
+            Equal( "stale", legacy.RestoreFailure );
+        }
+        finally
+        {
+            DeleteIncrementalSpecRoot( sandbox );
+        }
+
+        IndexExclusionPolicy Fresh( ) => new( options.Indexing, options.Privacy, options.Storage.DatabasePath );
+    }
+
+    private static bool IsPolicyMarkedStale( string marker ) => File.Exists( marker ) && File.ReadAllText( marker ).Trim( ) != "clean";
 
     private static void ChurningHomeFoldersAreExcludedByDefault( )
     {

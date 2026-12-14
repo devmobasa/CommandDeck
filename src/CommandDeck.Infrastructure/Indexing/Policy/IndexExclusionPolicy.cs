@@ -35,17 +35,22 @@ internal sealed partial class IndexExclusionPolicy
         _rootBoundaries = cacheRootBoundaries ? new CanonicalPathBoundary?[options.Roots.Count] : null;
         _folders = folders ?? ExcludedFolderRules.Empty;
 
-        var configuration = "index-exclusions-v2\n" +
+        _configurationPrefix = "index-exclusions-v2\n" +
 
-                            // Scheduler and watcher tuning do not change which paths are allowed.
-                            JsonSerializer.Serialize( new IndexingOptions { Roots = options.Roots }, CommandDeckJsonContext.Default.IndexingOptions ) +
-                            "\n" +
-                            JsonSerializer.Serialize( privacy, CommandDeckJsonContext.Default.PrivacyOptions ) +
-                            "\n" +
-                            _folders.Fingerprint;
+                               // Scheduler and watcher tuning do not change which paths are allowed.
+                               JsonSerializer.Serialize( new IndexingOptions { Roots = options.Roots }, CommandDeckJsonContext.Default.IndexingOptions ) +
+                               "\n" +
+                               JsonSerializer.Serialize( privacy, CommandDeckJsonContext.Default.PrivacyOptions ) +
+                               "\n";
 
-        ConfigurationFingerprint = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( configuration ) ) );
+        ConfigurationFingerprint = HashConfiguration( _folders.Fingerprint );
     }
+
+    // Roots and privacy rules; the excluded folders' fingerprint completes it.
+    private readonly string _configurationPrefix;
+
+    private string HashConfiguration( string foldersFingerprint ) =>
+        Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( _configurationPrefix + foldersFingerprint ) ) );
 
     public string ConfigurationFingerprint { get; }
 
@@ -56,8 +61,9 @@ internal sealed partial class IndexExclusionPolicy
     internal string[] ControlFiles( ) => _inputs.ControlFiles( );
     public PolicyInputStamp[] SnapshotInputs( out long revision ) => _inputs.Snapshot( out revision );
 
-    public bool RestoreInputsIfCurrent( IReadOnlyList<PolicyInputStamp> inputs, CancellationToken cancellationToken = default ) =>
-        _inputs.RestoreIfCurrent( inputs, cancellationToken );
+    public bool RestoreInputs( IReadOnlyList<PolicyInputStamp> inputs, Func<IReadOnlyList<PolicyInputChange>, bool> accept,
+        out PolicyInputChange[] changed, CancellationToken cancellationToken = default ) =>
+        _inputs.RestoreCurrent( inputs, accept, out changed, cancellationToken );
 
     public IndexExclusion? Match( CanonicalPathBoundary boundary, IndexRootOptions options, string requestedPath, string canonicalPath, bool directory )
     {

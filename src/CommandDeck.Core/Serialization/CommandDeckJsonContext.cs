@@ -91,6 +91,7 @@ namespace CommandDeck;
 [JsonSerializable( typeof( IndexProgress ) )]
 [JsonSerializable( typeof( IndexRootStatus ) )]
 [JsonSerializable( typeof( IncrementalIndexStatus ) )]
+[JsonSerializable( typeof( IndexStatusResult ) )]
 [JsonSerializable( typeof( IndexMaintenanceStatus ) )]
 [JsonSerializable( typeof( ReindexReport ) )]
 [JsonSerializable( typeof( IndexReindexScope ) )]

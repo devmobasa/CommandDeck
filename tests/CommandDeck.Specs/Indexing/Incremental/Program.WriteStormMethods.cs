@@ -23,16 +23,7 @@ public static partial class Program
             await using SqliteConnection audit = new( $"Data Source={database};Pooling=False" );
             await audit.OpenAsync( );
             await using var command = audit.CreateCommand( );
-            command.CommandText = "CREATE TABLE audit(items INTEGER, search INTEGER); INSERT INTO audit VALUES(0,0);";
-            foreach ( var verb in new[] { "INSERT", "UPDATE", "DELETE" } )
-            {
-                command.CommandText += $"""
-                                         CREATE TRIGGER items_{verb} AFTER {verb} ON catalog_items BEGIN UPDATE audit SET items=items+1; END;
-                                         CREATE TRIGGER search_{verb} AFTER {verb} ON catalog_fts_content BEGIN UPDATE audit SET search=search+1; END;
-                                         """;
-            }
-
-            await command.ExecuteNonQueryAsync( );
+            await StartCatalogAuditAsync( command );
             await using ReplayCounters counters = new( "overflow" );
             List<double> searches = [];
             var before = await ReplayOverflowAsync( 0 );

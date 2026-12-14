@@ -35,6 +35,23 @@ public sealed partial class SqliteCatalog
         }, new WeakReference<SqliteCatalog>( this ) );
     }
 
+    // With synchronous=NORMAL a WAL commit reaches the disk only at the next
+    // checkpoint. One small commit with FULL synchronisation flushes the log,
+    // and every earlier commit with it, without copying pages into the database.
+    internal async ValueTask SyncAsync( CancellationToken cancellationToken )
+    {
+        await InitializeAsync( cancellationToken ).ConfigureAwait( false );
+        await using var connection = await OpenAsync( cancellationToken ).ConfigureAwait( false );
+        await using var command = connection.CreateCommand( );
+        command.CommandText = """
+                              PRAGMA synchronous = FULL;
+                              INSERT INTO catalog_state(key, value) VALUES('durability_barrier', $value)
+                              ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                              """;
+        command.Parameters.AddWithValue( "$value", Environment.TickCount64.ToString( System.Globalization.CultureInfo.InvariantCulture ) );
+        await command.ExecuteNonQueryAsync( cancellationToken ).ConfigureAwait( false );
+    }
+
     private PublicationCost Checkpoint( SqliteConnection connection, long duration = 0, long pages = 0, long spills = 0 )
     {
         using var limit = _writeWindow.Enter( );

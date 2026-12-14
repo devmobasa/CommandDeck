@@ -20,6 +20,8 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
     private IndexExclusionPolicy _exclusions;
     private readonly IndexPolicyStateStore _policyState;
     private long _ignoredEventCount;
+    internal IndexExclusionPolicy Exclusions => _exclusions;
+
     public bool PolicyReconciliationRequired { get; private set; }
 
     public string? PolicyRestoreFailure => _policyState.RestoreFailure;
@@ -48,8 +50,10 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
     public IncrementalIndexEngine( CommandDeckOptions options, IndexExclusionPolicy exclusions,
         Func<IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> applyPaths,
         Func<IReadOnlyList<string>, IReadOnlyList<IncrementalPathRequest>, CancellationToken, ValueTask<bool>> reconcile,
-        IncrementalEventJournal? journal = null, IInotifySystem? inotify = null, IndexWriteBudget? budget = null )
+        IncrementalEventJournal? journal = null, IInotifySystem? inotify = null, IndexWriteBudget? budget = null,
+        Func<CancellationToken, ValueTask>? syncCatalog = null )
     {
+        _syncCatalog = syncCatalog;
         _options = options.Indexing;
         _journal = journal ?? new IncrementalEventJournal( options.Storage.DatabasePath );
         _inotify = inotify ?? LinuxInotifySystem.Instance;
@@ -79,7 +83,12 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             return ValueTask.CompletedTask;
         }
 
-        PolicyReconciliationRequired = !_policyState.TryRestoreCurrent( _exclusions );
+        // Without the watcher nothing would rescan the folders of a partial restore.
+        PolicyReconciliationRequired = !_policyState.TryRestoreCurrent( _exclusions, allowRescans: _options.EnableIncrementalIndexing );
+        if ( !PolicyReconciliationRequired )
+        {
+            JournalOfflinePolicyChanges( );
+        }
 
         if ( !_options.EnableIncrementalIndexing )
         {
@@ -216,7 +225,7 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
         {
             if ( CanAdvanceCheckpoint( ) )
             {
-                _journal.AdvanceCheckpoint( sequence, ContentExtractor.ExtractorVersion );
+                AdvanceJournal( sequence );
             }
         }
 
@@ -230,7 +239,8 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
             _lastError = null;
         }
 
-        if ( _journal.PendingCount > 0 )
+        // A checkpoint opens the window; wake a worker waiting with no settle deadline.
+        if ( _journal.PendingCount > 0 || _journal.MillisecondsUntilSettle( SettleIdleMilliseconds, SettleMaximumOpenMilliseconds ) >= 0 )
         {
             Signal( );
         }
@@ -477,7 +487,8 @@ internal sealed partial class IncrementalIndexEngine : IAsyncDisposable
         }
 
         _signal.Dispose( );
-        _journal.Dispose( );
+
+        await DisposeJournalAsync( ).ConfigureAwait( false );
         _lifetime.Dispose( );
     }
 

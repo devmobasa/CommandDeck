@@ -123,11 +123,11 @@ public static partial class Program
                 // A rewrite this soon after the last one waits; the stale marker
                 // stands in for it until then.
                 await WaitForPolicyBatchAsync( indexer );
-                True( File.GetLastWriteTimeUtc( state ) != sentinel || File.Exists( state + "-stale" ) );
+                True( File.GetLastWriteTimeUtc( state ) != sentinel || IsPolicyMarkedStale( state + "-stale" ) );
             }
 
             // Stopping writes what the throttle deferred.
-            True( !File.Exists( state + "-stale" ) );
+            True( !IsPolicyMarkedStale( state + "-stale" ) );
             True( File.GetLastWriteTimeUtc( state ) != sentinel );
 
             // Loading a current snapshot must also avoid rewriting it on ordinary edits.

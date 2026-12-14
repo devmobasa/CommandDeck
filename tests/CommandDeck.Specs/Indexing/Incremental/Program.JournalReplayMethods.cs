@@ -88,7 +88,7 @@ public static partial class Program
                     journal.Append( IncrementalEventKind.Upsert, Path.Combine( root, $"group{file / 1000}", $"note{file}.txt" ), null );
                 }
 
-                journal.Commit( );
+                journal.Settle( );
             }
 
             await using IndexCoordinator indexer = new( catalog, catalog, options );

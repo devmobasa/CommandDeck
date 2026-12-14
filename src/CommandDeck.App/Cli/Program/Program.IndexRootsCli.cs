@@ -299,15 +299,17 @@ public static partial class Program
             .Indexer.GetIncrementalStatusAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        return WriteIndexControlStatus( status );
+        return action == StatusCommand
+            ? WriteIndexStatus( arguments, new IndexStatusResult( "local", null, null, status ) )
+            : WriteIndexControlStatus( status );
     }
 
-    private static int WriteIndexControlStatus( IncrementalIndexStatus status )
+    private static int WriteIndexControlStatus( IncrementalIndexStatus status, string countLabel = "indexed" )
     {
         foreach ( var root in status.Roots )
         {
             Console.WriteLine( $"{root.Id}  paused={root.Paused} watched={root.Watched} " +
-                               $"pending={root.PendingEventCount} indexed={root.IndexedItemCount}  {root.Path}" );
+                               $"pending={root.PendingEventCount} {countLabel}={root.IndexedItemCount}  {root.Path}" );
 
             if ( !string.IsNullOrWhiteSpace( root.LastError ) )
             {
