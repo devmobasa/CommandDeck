@@ -74,6 +74,8 @@ public sealed partial class SqliteCatalog
         var bytesBefore = GetDatabaseBytes( );
         List<string> messages = [];
         var succeeded = true;
+        long? sqliteTime = null;
+        long? projectionTime = null;
 
         var rebuildRequired = await RequiresReindexAsync( cancellationToken )
             .ConfigureAwait( false );
@@ -83,37 +85,55 @@ public sealed partial class SqliteCatalog
             await using var connection = await OpenAsync( cancellationToken )
                 .ConfigureAwait( false );
 
-            var integrityErrorCount = 0;
-
-            using ( InterruptOnCancellation( connection, cancellationToken ) )
-            await using ( var integrity = connection.CreateCommand( ) )
+            using var settings = connection.CreateCommand( );
+            var cache = ReadSetting( settings, "PRAGMA main.cache_size;" );
+            ProjectionConsistency projection;
+            try
             {
-                integrity.CommandText = "PRAGMA integrity_check(100);";
+                // Index validation revisits pages across the catalog. Limit the larger
+                // cache to this check, even when the connection returns to the pool.
+                settings.CommandText = "PRAGMA main.cache_size=-65536;";
+                settings.ExecuteNonQuery( );
+                var phase = Environment.TickCount64;
+                var integrityErrorCount = 0;
 
-                await using var reader = await integrity
-                    .ExecuteReaderAsync( cancellationToken )
-                    .ConfigureAwait( false );
-
-                while ( await reader
-                           .ReadAsync( cancellationToken )
-                           .ConfigureAwait( false ) )
+                using ( InterruptOnCancellation( connection, cancellationToken ) )
+                await using ( var integrity = connection.CreateCommand( ) )
                 {
-                    var result = reader.GetString( 0 );
-                    if ( !string.Equals( result, "ok", StringComparison.OrdinalIgnoreCase ) )
+                    integrity.CommandText = "PRAGMA integrity_check(100);";
+
+                    await using var reader = await integrity
+                        .ExecuteReaderAsync( cancellationToken )
+                        .ConfigureAwait( false );
+
+                    while ( await reader
+                               .ReadAsync( cancellationToken )
+                               .ConfigureAwait( false ) )
                     {
-                        succeeded = false;
-                        integrityErrorCount++;
+                        var result = reader.GetString( 0 );
+                        if ( !string.Equals( result, "ok", StringComparison.OrdinalIgnoreCase ) )
+                        {
+                            succeeded = false;
+                            integrityErrorCount++;
+                        }
                     }
                 }
-            }
 
-            if ( integrityErrorCount > 0 )
+                sqliteTime = Environment.TickCount64 - phase;
+                if ( integrityErrorCount > 0 )
+                {
+                    messages.Add( $"SQLite integrity check reported {integrityErrorCount} error(s); " + "details were omitted to avoid exposing stored data." );
+                }
+
+                phase = Environment.TickCount64;
+                projection = await ReadProjectionConsistencyAsync( connection, cancellationToken )
+                    .ConfigureAwait( false );
+                projectionTime = Environment.TickCount64 - phase;
+            }
+            finally
             {
-                messages.Add( $"SQLite integrity check reported {integrityErrorCount} error(s); " + "details were omitted to avoid exposing stored data." );
+                RestorePageCache( settings, cache );
             }
-
-            var projection = await ReadProjectionConsistencyAsync( connection, cancellationToken )
-                .ConfigureAwait( false );
 
             if ( !projection.IsConsistent )
             {
@@ -145,7 +165,8 @@ public sealed partial class SqliteCatalog
             messages.Add( "SQLite storage and the search projection are consistent." );
         }
 
-        return MaintenanceResult( CatalogOperationNames.Integrity, succeeded, affectedItemCount: 0, bytesBefore, rebuildRequired, messages );
+        return MaintenanceResult( CatalogOperationNames.Integrity, succeeded, affectedItemCount: 0, bytesBefore, rebuildRequired, messages,
+            sqliteTime, projectionTime );
     }
 
     private long _searchRevision;
@@ -289,52 +310,51 @@ public sealed partial class SqliteCatalog
                     .ConfigureAwait( false ), ["No catalog projection repair was needed."] );
         }
 
-        // Rebuilt search rows apply the indexer's projection to the inclusion
-        // stored on each catalog row, so an excluded field stays out of search.
-        RegisterSearchProjectionFunctions( connection );
-
+        // Rebuilt search rows apply the indexer's projection directly from the
+        // inclusion flags stored on each catalog row, so an excluded field stays
+        // out of search.
         await using var transaction = ( SqliteTransaction ) await connection
             .BeginTransactionAsync( cancellationToken )
             .ConfigureAwait( false );
 
-        await ExecuteInterruptibleAsync( connection, transaction, """
-                                                             DROP TABLE IF EXISTS temp.commanddeck_catalog_repair;
-                                                             CREATE TEMP TABLE commanddeck_catalog_repair (
-                                                                 stable_id TEXT PRIMARY KEY,
-                                                                 body TEXT,
-                                                                 config_keys TEXT
-                                                             ) WITHOUT ROWID;
+        await ExecuteInterruptibleAsync( connection, transaction, $"""
+                                                              DROP TABLE IF EXISTS temp.commanddeck_catalog_repair;
+                                                              CREATE TEMP TABLE commanddeck_catalog_repair (
+                                                                  stable_id TEXT PRIMARY KEY,
+                                                                  body TEXT,
+                                                                  config_keys TEXT
+                                                              ) WITHOUT ROWID;
 
-                                                             INSERT INTO commanddeck_catalog_repair(stable_id, body, config_keys)
-                                                             SELECT f.stable_id, MAX(f.body), MAX(f.config_keys)
-                                                               FROM catalog_fts f
-                                                               JOIN catalog_items i ON i.stable_id = f.stable_id
-                                                              GROUP BY f.stable_id;
+                                                              INSERT INTO commanddeck_catalog_repair(stable_id, body, config_keys)
+                                                              SELECT f.stable_id, MAX(f.body), MAX(f.config_keys)
+                                                                FROM catalog_fts f
+                                                                JOIN catalog_items i ON i.stable_id = f.stable_id
+                                                               GROUP BY f.stable_id;
 
-                                                             DELETE FROM catalog_fts;
-                                                             WITH numbered AS (
-                                                                 SELECT stable_id, row_number() OVER (ORDER BY stable_id) AS fts_rowid
-                                                                   FROM catalog_items
-                                                             )
-                                                             UPDATE catalog_items
-                                                                SET fts_rowid = numbered.fts_rowid
-                                                               FROM numbered
-                                                              WHERE numbered.stable_id = catalog_items.stable_id;
-                                                             INSERT INTO catalog_fts(
-                                                                 rowid, stable_id, kind, source_id, title, subtitle, path, body, config_keys)
-                                                             SELECT i.fts_rowid, i.stable_id, i.kind, i.source_id,
-                                                                    commanddeck_search_title(i.title, i.title_in_search),
-                                                                    commanddeck_search_metadata(i.subtitle, i.metadata_in_search),
-                                                                    commanddeck_search_metadata(i.path, i.metadata_in_search),
-                                                                    COALESCE(r.body, ''), COALESCE(r.config_keys, '')
-                                                               FROM catalog_items i
-                                                               LEFT JOIN commanddeck_catalog_repair r ON r.stable_id = i.stable_id;
+                                                              {RecreateCatalogFtsSql}
+                                                              WITH numbered AS (
+                                                                  SELECT stable_id, row_number() OVER (ORDER BY stable_id) AS fts_rowid
+                                                                    FROM catalog_items
+                                                              )
+                                                              UPDATE catalog_items
+                                                                 SET fts_rowid = numbered.fts_rowid
+                                                                FROM numbered
+                                                               WHERE numbered.stable_id = catalog_items.stable_id;
+                                                              INSERT INTO catalog_fts(
+                                                                  rowid, stable_id, kind, source_id, title, subtitle, path, body, config_keys)
+                                                              SELECT i.fts_rowid, i.stable_id, i.kind, i.source_id,
+                                                                     {SearchTitleSql},
+                                                                     {SearchSubtitleSql},
+                                                                     {SearchPathSql},
+                                                                     COALESCE(r.body, ''), COALESCE(r.config_keys, '')
+                                                                FROM catalog_items i
+                                                                LEFT JOIN commanddeck_catalog_repair r ON r.stable_id = i.stable_id;
 
-                                                             INSERT INTO catalog_state(key, value)
-                                                             VALUES('reindex_required', '1')
-                                                             ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-                                                             DROP TABLE commanddeck_catalog_repair;
-                                                             """, cancellationToken )
+                                                              INSERT INTO catalog_state(key, value)
+                                                              VALUES('reindex_required', '1')
+                                                              ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                                                              DROP TABLE commanddeck_catalog_repair;
+                                                              """, cancellationToken )
             .ConfigureAwait( false );
 
         await transaction
@@ -512,16 +532,19 @@ public sealed partial class SqliteCatalog
     }
 
     private CatalogMaintenanceResult
-        MaintenanceResult( string operation, bool succeeded, long affectedItemCount, long bytesBefore, bool rebuildRequired, List<string> messages ) => new( )
-        {
-            Operation = operation,
-            Succeeded = succeeded,
-            AffectedItemCount = affectedItemCount,
-            DatabaseBytesBefore = bytesBefore,
-            DatabaseBytesAfter = GetDatabaseBytes( ),
-            RebuildRequired = rebuildRequired,
-            Messages = messages
-        };
+        MaintenanceResult( string operation, bool succeeded, long affectedItemCount, long bytesBefore, bool rebuildRequired, List<string> messages,
+            long? sqliteTime = null, long? projectionTime = null ) => new( )
+            {
+                Operation = operation,
+                Succeeded = succeeded,
+                AffectedItemCount = affectedItemCount,
+                DatabaseBytesBefore = bytesBefore,
+                DatabaseBytesAfter = GetDatabaseBytes( ),
+                RebuildRequired = rebuildRequired,
+                SqliteIntegrityMilliseconds = sqliteTime,
+                ProjectionConsistencyMilliseconds = projectionTime,
+                Messages = messages
+            };
 
     private long GetDatabaseBytes( ) => File.Exists( _databasePath ) ? new FileInfo( _databasePath ).Length : 0;
 }

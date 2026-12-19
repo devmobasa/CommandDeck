@@ -53,7 +53,8 @@ public interface ICatalogProjectionStore
     ValueTask ReplaceApplicationsAsync( IReadOnlyList<IndexedItem> items, CancellationToken cancellationToken );
     ValueTask<IReadOnlyList<string>> GetPathsRequiringExtractorVersionAsync( string extractorVersion, int limit, CancellationToken cancellationToken );
     ValueTask<IReadOnlyList<string>> GetIndexedPathsAfterAsync( string? afterPath, int limit, CancellationToken cancellationToken );
-    ValueTask<IReadOnlyList<IndexedFileState>> GetIndexedFileStatesAsync( string rootPath, CancellationToken cancellationToken );
+    // The caller consumes this snapshot. Names-only roots have null values.
+    ValueTask<Dictionary<string, IndexedFileState?>> GetIndexedFileStatesAsync( string rootPath, bool namesOnly, CancellationToken cancellationToken );
     ValueTask ReplaceExclusionDiagnosticsAsync( IReadOnlyList<IndexExclusionDiagnostic> diagnostics, CancellationToken cancellationToken );
 }
 

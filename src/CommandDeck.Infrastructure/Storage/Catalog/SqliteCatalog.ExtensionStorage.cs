@@ -33,6 +33,9 @@ public sealed partial class SqliteCatalog
 
     public async ValueTask CommitExtensionStorageAsync( ExtensionStoredDataRow row, long expectedRevision, CancellationToken cancellationToken )
     {
+        await InitializeAsync( cancellationToken )
+            .ConfigureAwait( false );
+
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
@@ -45,40 +48,47 @@ public sealed partial class SqliteCatalog
                 .ConfigureAwait( false );
         }
 
-        await using var transaction = connection.BeginTransaction( deferred: false );
-        await using var command = connection.CreateCommand( );
-        command.Transaction = transaction;
-
-        command.CommandText = """
-                              INSERT INTO extension_storage(installation_key, revision, values_json)
-                                  SELECT $key, $revision, $values WHERE $expected = 0
-                              ON CONFLICT(installation_key) DO UPDATE SET revision = $revision, values_json = $values
-                                  WHERE extension_storage.revision = $expected;
-                              """;
-
-        // An UPDATE is also needed for a nonzero expected revision: the INSERT's
-        // SELECT deliberately produces no row in that case.
-        if ( expectedRevision != 0 )
+        try
         {
-            command.CommandText =
-                "UPDATE extension_storage SET revision = $revision, values_json = $values WHERE installation_key = $key AND revision = $expected;";
+            await using var transaction = connection.BeginTransaction( deferred: false );
+            await using var command = connection.CreateCommand( );
+            command.Transaction = transaction;
+
+            command.CommandText = """
+                                  INSERT INTO extension_storage(installation_key, revision, values_json)
+                                      SELECT $key, $revision, $values WHERE $expected = 0
+                                  ON CONFLICT(installation_key) DO UPDATE SET revision = $revision, values_json = $values
+                                      WHERE extension_storage.revision = $expected;
+                                  """;
+
+            // An UPDATE is also needed for a nonzero expected revision: the INSERT's
+            // SELECT deliberately produces no row in that case.
+            if ( expectedRevision != 0 )
+            {
+                command.CommandText =
+                    "UPDATE extension_storage SET revision = $revision, values_json = $values WHERE installation_key = $key AND revision = $expected;";
+            }
+
+            command.Parameters.AddWithValue( "$key", row.InstallationKey );
+            command.Parameters.AddWithValue( "$revision", row.Revision );
+            command.Parameters.AddWithValue( "$values", row.ValuesJson );
+            command.Parameters.AddWithValue( "$expected", expectedRevision );
+
+            if ( await command
+                     .ExecuteNonQueryAsync( cancellationToken )
+                     .ConfigureAwait( false ) !=
+                 1 )
+            {
+                throw new InvalidOperationException( "The stored data changed. Reload it before saving." );
+            }
+
+            await transaction
+                .CommitAsync( cancellationToken )
+                .ConfigureAwait( false );
         }
-
-        command.Parameters.AddWithValue( "$key", row.InstallationKey );
-        command.Parameters.AddWithValue( "$revision", row.Revision );
-        command.Parameters.AddWithValue( "$values", row.ValuesJson );
-        command.Parameters.AddWithValue( "$expected", expectedRevision );
-
-        if ( await command
-                 .ExecuteNonQueryAsync( cancellationToken )
-                 .ConfigureAwait( false ) !=
-             1 )
+        finally
         {
-            throw new InvalidOperationException( "The stored data changed. Reload it before saving." );
+            RestoreNormalSynchronous( connection );
         }
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
     }
 }

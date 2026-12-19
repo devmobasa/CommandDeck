@@ -80,7 +80,8 @@ public static partial class Program
             {
                 RequestId = InitialRequestId,
                 Operation = ProtocolOperations.PackageCommit,
-                PreviewId = positionals[2]
+                PreviewId = positionals[2],
+                Confirmed = true
             },
             _ => null
         };

@@ -104,8 +104,9 @@ public sealed partial class SqliteCatalog
             }
             finally
             {
+                interrupt.Dispose( );
                 Interlocked.Decrement( ref _publishing );
-                RestorePublicationCache( settings, cache );
+                RestorePageCache( settings, cache );
             }
         }
         catch ( SqliteException exception ) when ( WasInterrupted( exception, cancellationToken ) )
@@ -254,8 +255,15 @@ public sealed partial class SqliteCatalog
         }
         finally
         {
-            command.CommandText = string.Create( CultureInfo.InvariantCulture, $"PRAGMA busy_timeout={busyTimeout};" );
-            command.ExecuteNonQuery( );
+            try
+            {
+                command.CommandText = string.Create( CultureInfo.InvariantCulture, $"PRAGMA busy_timeout={busyTimeout};" );
+                command.ExecuteNonQuery( );
+            }
+            catch ( SqliteException )
+            {
+                SqliteConnection.ClearPool( connection );
+            }
         }
     }
 
@@ -365,10 +373,17 @@ public sealed partial class SqliteCatalog
             // DROP alone leaves its file and free pages in the pool. Reusing
             // those pages journals them on each subsequent staged insert.
             // Changing temp_store closes that database and its page cache.
-            await using var cleanup = connection.CreateCommand( );
-            cleanup.CommandText = "PRAGMA temp_store=DEFAULT; PRAGMA temp_store=FILE;";
-            await cleanup.ExecuteNonQueryAsync( CancellationToken.None ).ConfigureAwait( false );
-            observer?.Invoke( "cleanup", CacheWrites( connection ), CacheSpills( connection ) );
+            try
+            {
+                await using var cleanup = connection.CreateCommand( );
+                cleanup.CommandText = "PRAGMA temp_store=DEFAULT; PRAGMA temp_store=FILE;";
+                await cleanup.ExecuteNonQueryAsync( CancellationToken.None ).ConfigureAwait( false );
+                observer?.Invoke( "cleanup", CacheWrites( connection ), CacheSpills( connection ) );
+            }
+            catch ( SqliteException )
+            {
+                SqliteConnection.ClearPool( connection );
+            }
         }
     }
 }

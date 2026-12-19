@@ -21,7 +21,7 @@ Rectangle {
   NumberAnimation on opacity {
     from: 0
     to: 1
-    duration: root.theme.reduceMotion ? 0 : root.theme.durationFast
+    duration: root.visible && !root.theme.reduceMotion ? root.theme.durationFast : 0
   }
 
   // A refreshed list rewrites a row only when a field this row or its icon

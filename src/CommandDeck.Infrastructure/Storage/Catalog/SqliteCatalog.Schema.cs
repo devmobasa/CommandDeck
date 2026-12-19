@@ -421,6 +421,22 @@ public sealed partial class SqliteCatalog
         await RefuseNewerSchemaAsync( connection, cancellationToken )
             .ConfigureAwait( false );
 
+        await using ( var current = connection.CreateCommand( ) )
+        {
+            current.CommandText = "SELECT COUNT(DISTINCT version), COALESCE(MAX(version), 0) FROM schema_migrations;";
+
+            await using var reader = await current
+                .ExecuteReaderAsync( cancellationToken )
+                .ConfigureAwait( false );
+
+            if ( await reader.ReadAsync( cancellationToken ).ConfigureAwait( false ) &&
+                 reader.GetInt64( 0 ) >= Migrations.Length &&
+                 reader.GetInt64( 1 ) >= Migrations[^1].Version )
+            {
+                return;
+            }
+        }
+
         foreach ( var migration in Migrations )
         {
             await using var transaction = connection.BeginTransaction( deferred: false );

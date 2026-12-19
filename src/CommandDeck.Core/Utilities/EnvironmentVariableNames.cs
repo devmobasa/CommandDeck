@@ -26,6 +26,7 @@ public static class EnvironmentVariableNames
     public const string ClaudeConfigDirectory = "CLAUDE_CONFIG_DIR";
 
     // Where developer tools keep their caches and stores, when moved.
+    public const string CudaCachePath = "CUDA_CACHE_PATH";
     public const string CargoHome = "CARGO_HOME";
     public const string RustupHome = "RUSTUP_HOME";
     public const string GradleUserHome = "GRADLE_USER_HOME";

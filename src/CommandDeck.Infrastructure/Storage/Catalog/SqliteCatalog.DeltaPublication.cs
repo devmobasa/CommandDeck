@@ -120,7 +120,7 @@ public sealed partial class SqliteCatalog
 
             if ( large )
             {
-                RestorePublicationCache( settings, cache );
+                RestorePageCache( settings, cache );
             }
         }
     }
@@ -143,10 +143,20 @@ public sealed partial class SqliteCatalog
         settings.ExecuteNonQuery( );
     }
 
-    private static void RestorePublicationCache( SqliteCommand settings, long cache )
+    private static void RestorePageCache( SqliteCommand settings, long cache )
     {
-        settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size={cache}; PRAGMA shrink_memory;" );
-        settings.ExecuteNonQuery( );
+        try
+        {
+            settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size={cache}; PRAGMA shrink_memory;" );
+            settings.ExecuteNonQuery( );
+        }
+        catch ( SqliteException )
+        {
+            if ( settings.Connection is { } connection )
+            {
+                SqliteConnection.ClearPool( connection );
+            }
+        }
     }
 
     private static long ReadSetting( SqliteCommand command, string sql )

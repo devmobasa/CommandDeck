@@ -13,6 +13,7 @@ QtObject {
   property var workspacePreviewBackend: null
   property var workspaceSnapshotLifecycle: null
   property bool workspaceSnapshotsEnabled: false
+  property bool launcherOpened: true
 
   signal windowsChanged()
 

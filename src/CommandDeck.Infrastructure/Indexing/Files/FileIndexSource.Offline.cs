@@ -43,15 +43,21 @@ public sealed partial class FileIndexSource
             yield break;
         }
 
-        Stack<string> directories = new( );
+        var rootDirectory = Exclusions.EnterDirectory( owningRoot.Value.Boundary, owningRoot.Value.Options, fullPath, out _ );
+        if ( rootDirectory is null )
+        {
+            yield break;
+        }
+
+        Stack<AuthorizedDirectory> directories = new( );
         HashSet<string> visitedDirectories = new( StringComparer.Ordinal );
-        directories.Push( fullPath );
+        directories.Push( rootDirectory );
 
         while ( directories.Count > 0 )
         {
             cancellationToken.ThrowIfCancellationRequested( );
             var directory = directories.Pop( );
-            if ( !visitedDirectories.Add( directory ) )
+            if ( !visitedDirectories.Add( directory.Path ) )
             {
                 continue;
             }
@@ -60,7 +66,7 @@ public sealed partial class FileIndexSource
 
             try
             {
-                entries = Directory.EnumerateFileSystemEntries( directory );
+                entries = Directory.EnumerateFileSystemEntries( directory.Path );
             }
             catch ( Exception exception ) when ( exception is UnauthorizedAccessException or IOException )
             {
@@ -81,6 +87,8 @@ public sealed partial class FileIndexSource
                     continue;
                 }
 
+                var isLink = (attributes & FileAttributes.ReparsePoint) != 0;
+
                 if ( (attributes & FileAttributes.Directory) != 0 )
                 {
                     var entryRoot = Exclusions.FindRoot( entry );
@@ -89,21 +97,68 @@ public sealed partial class FileIndexSource
                         continue;
                     }
 
-                    if ( !TryAuthorizeOfflineDirectory( owningRoot.Value, entry, out var canonicalDirectory, out var reason, out var rule ) )
+                    var childDirectory = AuthorizeOfflineChildDirectory( owningRoot.Value, directory, entry, isLink );
+                    if ( childDirectory is not null )
                     {
-                        RecordDiagnostic( owningRoot.Value.Boundary, entry, reason, rule );
-
-                        continue;
+                        directories.Push( childDirectory );
                     }
 
-                    directories.Push( canonicalDirectory );
+                    continue;
+                }
 
+                if ( IsOfflineFileExcluded( owningRoot.Value, directory, entry, isLink ) )
+                {
                     continue;
                 }
 
                 yield return entry;
             }
         }
+    }
+
+    private AuthorizedDirectory? AuthorizeOfflineChildDirectory( (CanonicalPathBoundary Boundary, IndexRootOptions Options) owningRoot,
+        AuthorizedDirectory parent, string entry, bool isLink )
+    {
+        if ( isLink )
+        {
+            if ( !TryAuthorizeOfflineDirectory( owningRoot, entry, out var canonicalDirectory, out var reason, out var rule ) )
+            {
+                RecordDiagnostic( owningRoot.Boundary, entry, reason, rule );
+
+                return null;
+            }
+
+            return Exclusions.EnterDirectory( owningRoot.Boundary, owningRoot.Options, canonicalDirectory, out _ );
+        }
+
+        var exclusion = Exclusions.MatchChild( parent, entry, directory: true, out var child );
+        if ( exclusion is not null || child is null )
+        {
+            RecordDiagnostic( owningRoot.Boundary, entry, exclusion?.Reason ?? IndexExclusionReasons.PathBoundary, exclusion?.Rule );
+
+            return null;
+        }
+
+        return child;
+    }
+
+    private bool IsOfflineFileExcluded( (CanonicalPathBoundary Boundary, IndexRootOptions Options) owningRoot, AuthorizedDirectory parent, string entry,
+        bool isLink )
+    {
+        if ( isLink )
+        {
+            return !owningRoot.Options.FollowSymbolicLinks;
+        }
+
+        var exclusion = Exclusions.MatchChild( parent, entry, directory: false, out _ );
+        if ( exclusion is not null )
+        {
+            RecordDiagnostic( owningRoot.Boundary, entry, exclusion.Reason, exclusion.Rule );
+
+            return true;
+        }
+
+        return false;
     }
 
     private static bool ContainsHiddenSegment( string relativePath ) =>

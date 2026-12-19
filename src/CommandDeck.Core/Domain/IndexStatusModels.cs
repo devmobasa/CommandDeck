@@ -75,6 +75,12 @@ public sealed class IndexMaintenanceStatus
     public DateTimeOffset? NextRunAt { get; init; }
     public string? LastError { get; init; }
     public long DurationMilliseconds { get; init; }
+    public long? CleanupMilliseconds { get; init; }
+    public long? SqliteIntegrityMilliseconds { get; init; }
+    public long? ProjectionConsistencyMilliseconds { get; init; }
+    public DateTimeOffset? LastIntegrityCompletedAt { get; init; }
+    public long? IntegrityMilliseconds { get; init; }
+    public long? OptimizationMilliseconds { get; init; }
     public string? OptimizationDeferredReason { get; init; }
     public DateTimeOffset? LastOptimizedAt { get; init; }
     public long RemovedStalePathCount { get; init; }

@@ -37,74 +37,6 @@ public sealed partial class SqliteCatalog
                (!removeDescendants || itemPath is null || !itemPath.StartsWith( pathPrefix, StringComparison.Ordinal ));
     }
 
-    // Desktop entries are rescanned as a whole, because a user entry shadows a
-    // system entry with the same ID. Their rows are replaced as one set in one
-    // transaction; other sources and personalization keyed by ID are untouched.
-    public async ValueTask ReplaceApplicationsAsync( IReadOnlyList<IndexedItem> items, CancellationToken cancellationToken )
-    {
-        ArgumentNullException.ThrowIfNull( items );
-
-        if ( items.Any( static item => item.SourceId != SourceIds.Applications ) )
-        {
-            throw new InvalidOperationException( "Only application rows can replace the application source." );
-        }
-
-        await InitializeAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var connection = await OpenAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using var transaction = ( SqliteTransaction ) await connection
-            .BeginTransactionAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using ( var remove = connection.CreateCommand( ) )
-        {
-            remove.Transaction = transaction;
-
-            remove.CommandText = """
-                                 DELETE FROM catalog_fts
-                                 WHERE rowid IN (SELECT fts_rowid FROM catalog_items WHERE source_id = $source_id);
-                                 DELETE FROM catalog_items WHERE source_id = $source_id;
-                                 """;
-
-            remove.Parameters.AddWithValue( "$source_id", SourceIds.Applications );
-
-            await remove
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-        }
-
-        await using var insertFts = CreateInsertSearchRowCommand( connection );
-        insertFts.Transaction = transaction;
-        await using var insertItem = CreateInsertItemCommand( connection );
-        insertItem.Transaction = transaction;
-
-        foreach ( var item in items )
-        {
-            BindFts( insertFts, item );
-
-            await insertFts
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-
-            BindItem( insertItem, item );
-
-            await insertItem
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-        }
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        Interlocked.Increment( ref _searchRevision );
-        await InvalidateFileHandlersAsync( )
-            .ConfigureAwait( false );
-    }
-
     private static SqliteCommand CreateInsertSearchRowCommand( SqliteConnection connection )
     {
         var command = connection.CreateCommand( );
@@ -169,9 +101,11 @@ public sealed partial class SqliteCatalog
 
     // path is compared with BINARY collation, so the paths that start with
     // "dir/" are exactly those in ["dir/", "dir0"): '0' follows '/' in UTF-8.
+    private static string DescendantUpperBound( string prefix ) => prefix[..^1] + ( char ) (prefix[^1] + 1);
+
     private static void BindPathRemoval( SqliteCommand command, IndexedPathChange change, string pathPrefix )
     {
-        var upperBound = pathPrefix[..^1] + ( char ) (pathPrefix[^1] + 1);
+        var upperBound = DescendantUpperBound( pathPrefix );
         command.Parameters["$path"].Value = change.Path;
         command.Parameters["$descendant_lower"].Value = pathPrefix;
         command.Parameters["$descendant_upper"].Value = upperBound;
@@ -249,7 +183,8 @@ public sealed partial class SqliteCatalog
         return paths;
     }
 
-    public async ValueTask<IReadOnlyList<IndexedFileState>> GetIndexedFileStatesAsync( string rootPath, CancellationToken cancellationToken )
+    public async ValueTask<Dictionary<string, IndexedFileState?>> GetIndexedFileStatesAsync( string rootPath, bool namesOnly,
+        CancellationToken cancellationToken )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace( rootPath );
 
@@ -264,18 +199,21 @@ public sealed partial class SqliteCatalog
 
         await using var command = connection.CreateCommand( );
 
-        command.CommandText = """
-                              SELECT path, size_bytes, modified_unix_ms
-                              FROM catalog_items
-                              WHERE source_id = $files_source_id
-                                AND path IS NOT NULL
-                                AND (path = $path OR substr(path, 1, length($path_prefix)) = $path_prefix);
-                              """;
+        // The path index covers names-only roots. The lower bound also admits the root itself,
+        // so exclude siblings between "dir" and "dir/" (for example "dir-old").
+        var columns = namesOnly ? "path" : "path, size_bytes, modified_unix_ms";
+        command.CommandText = $"""
+                               SELECT {columns} FROM catalog_items
+                               WHERE +source_id = $files_source_id
+                                 AND path >= $path AND path < $upper
+                                 AND (path = $path OR path >= $path_prefix);
+                               """;
 
         command.Parameters.AddWithValue( "$files_source_id", SourceIds.Files );
         command.Parameters.AddWithValue( "$path", path );
         command.Parameters.AddWithValue( "$path_prefix", pathPrefix );
-        List<IndexedFileState> states = [];
+        command.Parameters.AddWithValue( "$upper", DescendantUpperBound( pathPrefix ) );
+        Dictionary<string, IndexedFileState?> states = new( StringComparer.Ordinal );
 
         await using var reader = await command
             .ExecuteReaderAsync( cancellationToken )
@@ -285,8 +223,14 @@ public sealed partial class SqliteCatalog
                    .ReadAsync( cancellationToken )
                    .ConfigureAwait( false ) )
         {
-            states.Add( new IndexedFileState( reader.GetString( 0 ), reader.IsDBNull( 1 ) ? null : reader.GetInt64( 1 ),
-                reader.IsDBNull( 2 ) ? null : reader.GetInt64( 2 ) ) );
+            var file = reader.GetString( 0 );
+            IndexedFileState? state = null;
+            if ( !namesOnly )
+            {
+                state = new IndexedFileState( file, reader.IsDBNull( 1 ) ? null : reader.GetInt64( 1 ), reader.IsDBNull( 2 ) ? null : reader.GetInt64( 2 ) );
+            }
+
+            states[file] = state;
         }
 
         return states;

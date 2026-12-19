@@ -63,6 +63,51 @@ public sealed partial class ClipboardHistoryStore
         }
     }
 
+    public List<ClipboardEntrySummary> ReadSummariesPage( IReadOnlyList<ClipboardEntryIdentity> entries, ref int offset, int limit, bool prune = true )
+    {
+        List<ClipboardEntrySummary> page = [];
+        if ( offset >= entries.Count || limit <= 0 )
+        {
+            return page;
+        }
+
+        lock ( _gate )
+        {
+            if ( prune )
+            {
+                Prune( );
+            }
+
+            using var command = _connection.CreateCommand( );
+            command.CommandText = """
+                                  SELECT e.text,e.pinned,e.copied,e.revision,e.keywords,s.kind,p.metadata FROM entries e
+                                  JOIN clipboard_selections s ON s.entry_id=e.id JOIN clipboard_projections p ON p.entry_id=e.id
+                                  WHERE e.id=$id AND e.incarnation=$incarnation
+                                  """;
+
+            var idParameter = command.Parameters.Add( "$id", Microsoft.Data.Sqlite.SqliteType.Text );
+            var incarnationParameter = command.Parameters.Add( "$incarnation", Microsoft.Data.Sqlite.SqliteType.Text );
+            command.Prepare( );
+
+            while ( offset < entries.Count && page.Count < limit )
+            {
+                var identity = entries[offset++];
+                idParameter.Value = identity.Id;
+                incarnationParameter.Value = identity.Incarnation;
+
+                using var reader = command.ExecuteReader( );
+                if ( !reader.Read( ) )
+                {
+                    continue;
+                }
+
+                page.Add( BuildDocument( identity.Id, identity.Incarnation, reader ).Summary );
+            }
+        }
+
+        return page;
+    }
+
     public ClipboardHistoryDocument? ReadDocument( string id, string incarnation, long? expectedRevision = null )
     {
         lock ( _gate )
@@ -84,22 +129,27 @@ public sealed partial class ClipboardHistoryStore
                 return null;
             }
 
-            var text = reader.GetString( 0 );
-            var metadata = ParseProjection( reader.GetString( 6 ) );
-
-            ClipboardEntrySummary summary = new( id, incarnation, reader.GetInt64( 3 ), "", reader.GetBoolean( 1 ), reader.GetInt64( 2 ),
-                ReadKeywords( reader.GetString( 4 ) ), Present( reader.GetString( 5 ), metadata ) );
-
-            var available = DocumentOverheadBytes -
-                            JsonSerializer.SerializeToUtf8Bytes( summary, CommandDeckJsonContext.Default.ClipboardEntrySummary ).Length;
-
-            if ( available < 0 )
-            {
-                throw new IOException( "Clipboard summary metadata exceeds supported bounds." );
-            }
-
-            return new( summary with { Summary = SummaryText( text, available ) }, text, metadata );
+            return BuildDocument( id, incarnation, reader );
         }
+    }
+
+    private static ClipboardHistoryDocument BuildDocument( string id, string incarnation, Microsoft.Data.Sqlite.SqliteDataReader reader )
+    {
+        var text = reader.GetString( 0 );
+        var metadata = ParseProjection( reader.GetString( 6 ) );
+
+        ClipboardEntrySummary summary = new( id, incarnation, reader.GetInt64( 3 ), "", reader.GetBoolean( 1 ), reader.GetInt64( 2 ),
+            ReadKeywords( reader.GetString( 4 ) ), Present( reader.GetString( 5 ), metadata ) );
+
+        var available = DocumentOverheadBytes -
+                        JsonSerializer.SerializeToUtf8Bytes( summary, CommandDeckJsonContext.Default.ClipboardEntrySummary ).Length;
+
+        if ( available < 0 )
+        {
+            throw new IOException( "Clipboard summary metadata exceeds supported bounds." );
+        }
+
+        return new( summary with { Summary = SummaryText( text, available ) }, text, metadata );
     }
 
     public void MutateEntry( string id, string incarnation, long expectedRevision, string action, IReadOnlyList<string>? keywords = null )

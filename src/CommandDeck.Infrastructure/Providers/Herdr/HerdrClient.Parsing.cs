@@ -186,7 +186,7 @@ public sealed partial class HerdrClient
 
         return code switch
         {
-            "server_not_running" => "Herdr is no longer running.",
+            ServerNotRunning => "Herdr is no longer running.",
             "workspace_not_found" => "That Herdr space no longer exists. Search again.",
             "tab_not_found" => "That Herdr tab no longer exists. Search again.",
             "protocol_mismatch" => "The Herdr client and server are incompatible.",

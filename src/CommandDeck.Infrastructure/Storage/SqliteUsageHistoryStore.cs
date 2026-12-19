@@ -59,9 +59,15 @@ internal sealed partial class SqliteUsageHistoryStore(
         // This is local to invocation bookkeeping; the next open of this pooled
         // connection restores the configured busy timeout.
         connection.DefaultTimeout = 1;
+        long previousBusyTimeout;
 
         await using ( var busyTimeout = connection.CreateCommand( ) )
         {
+            busyTimeout.CommandText = "PRAGMA busy_timeout;";
+            previousBusyTimeout = Convert.ToInt64( await busyTimeout
+                .ExecuteScalarAsync( cancellationToken )
+                .ConfigureAwait( false ), System.Globalization.CultureInfo.InvariantCulture );
+
             busyTimeout.CommandText = "PRAGMA busy_timeout = 1000;";
 
             await busyTimeout
@@ -69,29 +75,45 @@ internal sealed partial class SqliteUsageHistoryStore(
                 .ConfigureAwait( false );
         }
 
-        await using var transaction = ( SqliteTransaction ) await connection
-            .BeginTransactionAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        if ( recordUsage )
+        try
         {
-            await PurgeExpiredLearningAsync( connection, transaction, now, cancellationToken )
+            await using var transaction = ( SqliteTransaction ) await connection
+                .BeginTransactionAsync( cancellationToken )
                 .ConfigureAwait( false );
 
-            await RecordAdaptiveUsageAsync( connection, transaction, resultId, actionId, now, cancellationToken )
+            if ( recordUsage )
+            {
+                await PurgeExpiredLearningAsync( connection, transaction, now, cancellationToken )
+                    .ConfigureAwait( false );
+
+                await RecordAdaptiveUsageAsync( connection, transaction, resultId, actionId, now, cancellationToken )
+                    .ConfigureAwait( false );
+            }
+
+            if ( recordQuery )
+            {
+                await RecordQueryHistoryAsync( connection, transaction, resultId, actionId, query!, now,
+                        cancellationToken )
+                    .ConfigureAwait( false );
+            }
+
+            await transaction
+                .CommitAsync( cancellationToken )
                 .ConfigureAwait( false );
         }
-
-        if ( recordQuery )
+        finally
         {
-            await RecordQueryHistoryAsync( connection, transaction, resultId, actionId, query!, now,
-                    cancellationToken )
-                .ConfigureAwait( false );
+            try
+            {
+                using var restore = connection.CreateCommand( );
+                restore.CommandText = string.Create( System.Globalization.CultureInfo.InvariantCulture, $"PRAGMA busy_timeout = {previousBusyTimeout};" );
+                restore.ExecuteNonQuery( );
+            }
+            catch ( SqliteException )
+            {
+                SqliteConnection.ClearPool( connection );
+            }
         }
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
     }
 
     private static bool ShouldRecordQuery( HistoryPolicy history, string? query )
@@ -294,35 +316,23 @@ internal sealed partial class SqliteUsageHistoryStore(
                          .ToUnixTimeMilliseconds( ) -
                      checked(( long ) privacy.QueryHistoryRetentionDays * ( long ) FrecencyPolicy.MillisecondsPerDay);
 
-        await using var connection = await open( cancellationToken )
+        await using var connection = await read( cancellationToken )
             .ConfigureAwait( false );
 
-        await using var transaction = ( SqliteTransaction ) await connection
-            .BeginTransactionAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await using ( var purge = connection.CreateCommand( ) )
-        {
-            purge.Transaction = transaction;
-            purge.CommandText = "DELETE FROM query_history WHERE invoked_unix_ms < $cutoff;";
-            purge.Parameters.AddWithValue( "$cutoff", cutoff );
-
-            await purge
-                .ExecuteNonQueryAsync( cancellationToken )
-                .ConfigureAwait( false );
-        }
-
+        using var snapshot = connection.BeginTransaction( deferred: true );
         await using var command = connection.CreateCommand( );
-        command.Transaction = transaction;
+        command.Transaction = snapshot;
 
         command.CommandText = """
                               SELECT id, query_text, stable_id, action_id, invoked_unix_ms,
-                                     (SELECT COUNT(*) FROM query_history)
+                                     (SELECT COUNT(*) FROM query_history WHERE invoked_unix_ms >= $cutoff)
                               FROM query_history
+                              WHERE invoked_unix_ms >= $cutoff
                               ORDER BY invoked_unix_ms DESC, id DESC
                               LIMIT $limit;
                               """;
 
+        command.Parameters.AddWithValue( "$cutoff", cutoff );
         command.Parameters.AddWithValue( "$limit", boundedLimit );
         List<QueryHistoryEntry> entries = [];
         long total = 0;
@@ -338,14 +348,6 @@ internal sealed partial class SqliteUsageHistoryStore(
             total = reader.GetInt64( 5 );
             entries.Add( ReadQueryHistoryEntry( reader ) );
         }
-
-        await reader
-            .DisposeAsync( )
-            .ConfigureAwait( false );
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
 
         return CreateQueryHistorySnapshot( history, privacy, total, entries );
     }

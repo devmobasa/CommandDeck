@@ -100,15 +100,16 @@ public static partial class Program
         public ValueTask<IReadOnlyList<string>> GetIndexedPathsAfterAsync( string? afterPath, int limit, CancellationToken cancellationToken ) =>
             inner.GetIndexedPathsAfterAsync( afterPath, limit, cancellationToken );
 
-        public ValueTask<IReadOnlyList<IndexedFileState>> GetIndexedFileStatesAsync( string rootPath, CancellationToken cancellationToken )
+        public ValueTask<Dictionary<string, IndexedFileState?>> GetIndexedFileStatesAsync( string rootPath, bool namesOnly,
+            CancellationToken cancellationToken )
         {
             var failure = IndexedFileStateFailure?.Invoke( rootPath );
             if ( failure is null )
             {
-                return inner.GetIndexedFileStatesAsync( rootPath, cancellationToken );
+                return inner.GetIndexedFileStatesAsync( rootPath, namesOnly, cancellationToken );
             }
 
-            return ValueTask.FromException<IReadOnlyList<IndexedFileState>>( failure );
+            return ValueTask.FromException<Dictionary<string, IndexedFileState?>>( failure );
         }
 
         public async ValueTask ReplaceGenerationAsync( IAsyncEnumerable<IndexedItem> items, Func<IReadOnlyList<IndexExclusionDiagnostic>> diagnostics,

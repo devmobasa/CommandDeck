@@ -2,9 +2,23 @@ namespace CommandDeck.Specs;
 
 public static partial class Program
 {
+    private static Task AddedBuiltInFoldersRescanAloneAtStartupAsync( ) =>
+        CheckBuiltInUpgradeAsync(
+            (BuiltInExclusionIds.CodexSystemSkills, ".codex/skills/.system/tool/SKILL.md", "systemskillsignal"),
+            (BuiltInExclusionIds.ClaudeState, ".claude.json", "claudestatesignal"),
+            (".codex/skills/mine/SKILL.md", "ownskillsignal"), ("notes/plain.txt", "plainnotesignal") );
+
+    private static Task NvidiaAndVscodeUpgradeAsync( ) =>
+        CheckBuiltInUpgradeAsync(
+            (BuiltInExclusionIds.NvidiaCaches, ".nv/ComputeCache/abc123/x.bin", "x.bin"),
+            (BuiltInExclusionIds.VscodeLogs, ".config/Code/logs/20260101T000000/main.log", "main.log"),
+            (".nv/nvidia-application-profiles-rc.d/profile", "profile"), (".config/Code/User/settings.json", "settings.json"),
+            (".config/Code/User/keybindings.json", "keybindings.json"), (".config/Code/User/snippets/custom.json", "custom.json") );
+
     // An upgrade that adds built-in folders rescans only those folders at the
     // next start: their rows leave search without a full reconcile.
-    private static async Task AddedBuiltInFoldersRescanAloneAtStartupAsync( )
+    private static async Task CheckBuiltInUpgradeAsync( (string Id, string Path, string Query) first, (string Id, string Path, string Query) second,
+        params (string Path, string Query)[] kept )
     {
         var root = CreateIncrementalSpecRoot( );
         var saved = SaveVariables( );
@@ -13,10 +27,13 @@ public static partial class Program
         {
             var home = Directory.CreateDirectory( Path.Combine( root, "home" ) ).FullName;
             ClearLocationVariables( home );
-            await WriteMarkerAsync( home, ".codex/skills/.system/tool/SKILL.md", "systemskillsignal" );
-            await WriteMarkerAsync( home, ".codex/skills/mine/SKILL.md", "ownskillsignal" );
-            await WriteMarkerAsync( home, ".claude.json", "{ \"note\": \"claudestatesignal\" }" );
-            await WriteMarkerAsync( home, "notes/plain.txt", "plainnotesignal" );
+            await WriteMarkerAsync( home, first.Path, first.Query );
+            await WriteMarkerAsync( home, second.Path, second.Query );
+
+            foreach ( var (path, query) in kept )
+            {
+                await WriteMarkerAsync( home, path, query );
+            }
 
             var database = Path.Combine( root, "state", "catalog.db" );
             var options = CreateIncrementalIndexOptions( database, home );
@@ -30,8 +47,8 @@ public static partial class Program
             {
                 BuiltInExclusionOverrides =
                 [
-                    new BuiltInExclusionOverride { Id = BuiltInExclusionIds.ClaudeState, Enabled = false },
-                    new BuiltInExclusionOverride { Id = BuiltInExclusionIds.CodexSystemSkills, Enabled = false }
+                    new BuiltInExclusionOverride { Id = first.Id, Enabled = false },
+                    new BuiltInExclusionOverride { Id = second.Id, Enabled = false }
                 ]
             }, default );
 
@@ -39,8 +56,8 @@ public static partial class Program
             {
                 await before.StartAsync( default );
                 await before.ReindexAsync( null, default );
-                True( (await SearchAsync( catalog, "systemskillsignal" )).Count > 0 );
-                True( (await SearchAsync( catalog, "claudestatesignal" )).Count > 0 );
+                True( (await SearchAsync( catalog, first.Query )).Count > 0 );
+                True( (await SearchAsync( catalog, second.Query )).Count > 0 );
             }
 
             await catalog.LauncherPreferences.ReplaceIndexRootsAsync( new IndexRootPreferences( ), default );
@@ -51,10 +68,15 @@ public static partial class Program
 
             Equal( null, after.Incremental.PolicyRestoreFailure );
             True( after.Incremental.PolicyRestoreAddedFolders >= 2 );
-            True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, "systemskillsignal" )).Count == 0 &&
-                                                     (await SearchAsync( catalog, "claudestatesignal" )).Count == 0, TimeSpan.FromSeconds( 10 ) ) );
-            True( (await SearchAsync( catalog, "ownskillsignal" )).Count > 0 );
-            True( (await SearchAsync( catalog, "plainnotesignal" )).Count > 0 );
+            True( await WaitUntilAsync( async ( ) => (await SearchAsync( catalog, first.Query )).Count == 0 &&
+                                                     (await SearchAsync( catalog, second.Query )).Count == 0, TimeSpan.FromSeconds( 10 ) ) );
+
+            foreach ( var (path, query) in kept )
+            {
+                var matches = await SearchAsync( catalog, query );
+                True( matches.Any( match => match.Title == Path.GetFileName( path ) ) );
+            }
+
             True( !(await after.GetIncrementalStatusAsync( default )).ReconciliationRequired );
             Equal( 0, tracking.ReplaceAllCount );
         }

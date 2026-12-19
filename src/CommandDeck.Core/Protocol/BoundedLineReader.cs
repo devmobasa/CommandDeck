@@ -27,7 +27,19 @@ public sealed class BoundedLineReader
 
     public async ValueTask<string?> ReadLineAsync( CancellationToken cancellationToken )
     {
-        ArrayBufferWriter<byte> line = new( Math.Min( _maximumBytes, ReadBufferBytes ) );
+        if ( _position < _length )
+        {
+            var buffered = _buffer.AsSpan( _position, _length - _position );
+            var fastNewline = buffered.IndexOf( ( byte ) '\n' );
+            if ( fastNewline >= 0 )
+            {
+                _position += fastNewline + 1;
+
+                return DecodeLine( buffered[..fastNewline], fastNewline > _maximumBytes );
+            }
+        }
+
+        ArrayBufferWriter<byte>? line = null;
         var overflow = false;
         var sawInput = false;
         while ( true )
@@ -36,7 +48,7 @@ public sealed class BoundedLineReader
             {
                 if ( _endOfInput )
                 {
-                    return !sawInput ? null : CompleteLine( line, overflow );
+                    return !sawInput ? null : DecodeLine( line is null ? ReadOnlySpan<byte>.Empty : line.WrittenSpan, overflow );
                 }
 
                 _length = await _stream
@@ -56,7 +68,16 @@ public sealed class BoundedLineReader
             ReadOnlySpan<byte> available = _buffer.AsSpan( _position, _length - _position );
             var newline = available.IndexOf( ( byte ) '\n' );
             var count = newline >= 0 ? newline : available.Length;
+
+            if ( line is null && !overflow && newline >= 0 )
+            {
+                _position += count + 1;
+
+                return DecodeLine( available[..count], count > _maximumBytes );
+            }
+
             sawInput = sawInput || count > 0 || newline >= 0;
+            line ??= new ArrayBufferWriter<byte>( Math.Min( _maximumBytes, ReadBufferBytes ) );
 
             if ( CanAppendToLine( line, overflow, count ) )
             {
@@ -79,18 +100,17 @@ public sealed class BoundedLineReader
 
             _position++;
 
-            return CompleteLine( line, overflow );
+            return DecodeLine( line.WrittenSpan, overflow );
         }
     }
 
-    private string CompleteLine( ArrayBufferWriter<byte> line, bool overflow )
+    private string DecodeLine( ReadOnlySpan<byte> bytes, bool overflow )
     {
         if ( overflow )
         {
             throw new PayloadTooLargeException( $"JSONL frame exceeds the {_maximumBytes}-byte UTF-8 limit." );
         }
 
-        var bytes = line.WrittenSpan;
         if ( HasTrailingCarriageReturn( bytes ) )
         {
             bytes = bytes[..^1];

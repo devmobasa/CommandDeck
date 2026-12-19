@@ -118,6 +118,8 @@ Rectangle {
           Layout.preferredHeight: 192
           sourceSize: Qt.size(192, 192)
           fillMode: Image.PreserveAspectFit
+          asynchronous: true
+          cache: false
           source: (root.content.imageSource || "").startsWith(Protocol.PngFormat.PngDataUrlPrefix) ? root.content.imageSource : ""
           visible: source.toString().length > 0
           Accessible.ignored: true

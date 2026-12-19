@@ -110,7 +110,10 @@ internal sealed partial class IndexExclusionPolicy
             return new IndexExclusion( IndexExclusionReasons.IndexStorage, null );
         }
 
-        var denied = MatchPrivacy( path ) ?? MatchExcludedFolder( parent.Boundary, path, directory ) ?? MatchCacheDirectory( path, directory );
+        IReadOnlySet<string>? markers = null;
+        var denied = MatchPrivacy( path ) ??
+                     MatchExcludedFolder( parent.Boundary, path, directory ) ??
+                     MatchCacheDirectory( path, directory, out markers );
         if ( denied is not null )
         {
             return denied;
@@ -137,16 +140,17 @@ internal sealed partial class IndexExclusionPolicy
             if ( directory )
             {
                 AuthorizedDirectoryPolicy included = new( true, null, null, null, RepositoryContext.Outside );
-                child = new AuthorizedDirectory( parent.Boundary, options, path, included, markers: null );
+                child = new AuthorizedDirectory( parent.Boundary, options, path, included, markers );
             }
 
             return null;
         }
 
-        return MatchChildDefaults( parent, path, name, directory, out child );
+        return MatchChildDefaults( parent, path, name, directory, markers, out child );
     }
 
-    private IndexExclusion? MatchChildDefaults( AuthorizedDirectory parent, string path, string name, bool directory, out AuthorizedDirectory? child )
+    private IndexExclusion? MatchChildDefaults( AuthorizedDirectory parent, string path, string name, bool directory, IReadOnlySet<string>? markers,
+        out AuthorizedDirectory? child )
     {
         child = null;
         var options = parent.Options;
@@ -156,7 +160,6 @@ internal sealed partial class IndexExclusionPolicy
         // children that are not included inherit its default exclusion.
         var opensInclusion = directory && options.IncludeGlobs.Count > 0 && CouldIncludeDescendant( parent.Boundary, path, options.IncludeGlobs );
 
-        IReadOnlySet<string>? markers = null;
         var generated = policy.Generated;
         if ( ShouldLoadGeneratedPolicy( directory, options, generated ) )
         {
@@ -164,7 +167,7 @@ internal sealed partial class IndexExclusionPolicy
 
             if ( !GeneratedDirectoryPolicy.IsAlwaysGenerated( name ) )
             {
-                markers = _inputs.Markers( path );
+                markers ??= _inputs.Markers( path );
                 rule = _generated.Match( path, markers, parent.GetMarkers( _inputs ) );
             }
 

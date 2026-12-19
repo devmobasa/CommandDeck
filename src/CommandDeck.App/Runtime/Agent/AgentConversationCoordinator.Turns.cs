@@ -193,7 +193,7 @@ public sealed partial class AgentConversationCoordinator
         TurnHost host = new( this, conversation, turnId );
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken );
 
-        using Timer watchdog = new( _ => CheckTurnTimeout( conversation, host, timeout ), null, TimeSpan.FromSeconds( TurnWatchdogIntervalSeconds ),
+        await using Timer watchdog = new( _ => CheckTurnTimeout( conversation, host, timeout ), null, TimeSpan.FromSeconds( TurnWatchdogIntervalSeconds ),
             TimeSpan.FromSeconds( TurnWatchdogIntervalSeconds ) );
 
         AgentTurnResult result;
@@ -254,7 +254,13 @@ public sealed partial class AgentConversationCoordinator
         var limit = TimeSpan.FromMinutes( conversation.TurnTimeoutMinutes );
         if ( host.ActiveElapsed > limit )
         {
-            timeout.Cancel( );
+            try
+            {
+                timeout.Cancel( );
+            }
+            catch ( ObjectDisposedException )
+            {
+            }
         }
     }
 
@@ -267,6 +273,10 @@ public sealed partial class AgentConversationCoordinator
             answer = conversation.ActiveText.ToString( );
             AppendEntry( conversation, AgentTranscriptRoles.Assistant, answer, turnId );
             conversation.ActiveText.Clear( );
+            if ( conversation.ActiveText.Capacity > 65_536 )
+            {
+                conversation.ActiveText.Capacity = 0;
+            }
         }
 
         long outputGeneration = 0;

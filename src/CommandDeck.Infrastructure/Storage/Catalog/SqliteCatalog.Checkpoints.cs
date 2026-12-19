@@ -49,7 +49,29 @@ public sealed partial class SqliteCatalog
                               ON CONFLICT(key) DO UPDATE SET value = excluded.value;
                               """;
         command.Parameters.AddWithValue( "$value", Environment.TickCount64.ToString( System.Globalization.CultureInfo.InvariantCulture ) );
-        await command.ExecuteNonQueryAsync( cancellationToken ).ConfigureAwait( false );
+
+        try
+        {
+            await command.ExecuteNonQueryAsync( cancellationToken ).ConfigureAwait( false );
+        }
+        finally
+        {
+            RestoreNormalSynchronous( connection );
+        }
+    }
+
+    private static void RestoreNormalSynchronous( SqliteConnection connection )
+    {
+        try
+        {
+            using var restore = connection.CreateCommand( );
+            restore.CommandText = "PRAGMA synchronous = NORMAL;";
+            restore.ExecuteNonQuery( );
+        }
+        catch ( SqliteException )
+        {
+            SqliteConnection.ClearPool( connection );
+        }
     }
 
     private PublicationCost Checkpoint( SqliteConnection connection, long duration = 0, long pages = 0, long spills = 0 )

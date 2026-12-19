@@ -275,25 +275,14 @@ public sealed partial class SearchCoordinator
     private static SearchResult
         Copy( SearchResult result, double? score = null, IReadOnlyList<MatchedRange>? ranges = null, string? subtitle = null,
             IReadOnlyList<DetailField>? details = null, Dictionary<string, string>? metadata = null, ResultSection? section = null,
-            RankingExplanation? ranking = null ) => new( )
+            RankingExplanation? ranking = null ) => new( result )
             {
-                Id = result.Id,
-                Kind = result.Kind,
-                Title = result.Title,
                 Subtitle = subtitle ?? result.Subtitle,
-                Icon = result.Icon,
-                DetailMarkdown = result.DetailMarkdown,
                 Details = details is null ? result.Details : [.. details],
-                ProviderId = result.ProviderId,
-                SourceId = result.SourceId,
                 Section = section ?? result.Section,
-                IsFavorite = result.IsFavorite,
-                Aliases = result.Aliases,
-                CanCustomize = result.CanCustomize,
                 Score = score ?? result.Score,
                 MatchedRanges = ranges is null ? result.MatchedRanges : [.. ranges],
                 Ranking = ranking ?? result.Ranking,
-                Actions = result.Actions,
                 Metadata = metadata ?? result.Metadata
             };
 

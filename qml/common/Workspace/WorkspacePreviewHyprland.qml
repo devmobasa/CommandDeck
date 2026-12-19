@@ -6,9 +6,11 @@ QtObject {
   id: root
   readonly property var workspaces: Hyprland.workspaces.values
   signal invalidated()
+  property bool active: true
   property double lastRefresh: 0
   property Connections events: Connections {
     target: Hyprland
+    enabled: root.active
     function onRawEvent(event) { root.invalidated() }
   }
 

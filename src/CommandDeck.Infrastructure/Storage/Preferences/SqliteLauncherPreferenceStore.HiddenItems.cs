@@ -8,8 +8,13 @@ internal sealed partial class SqliteLauncherPreferenceStore
     // memory and rebuilt lazily after a hide, restore, or reset. The set is
     // bounded by HiddenItemLimits.MaximumHiddenItems.
     private volatile HashSet<string>? _hiddenStableIds;
+    private long _hiddenStableIdsVersion;
 
-    private void InvalidateHiddenItems( ) => _hiddenStableIds = null;
+    private void InvalidateHiddenItems( )
+    {
+        Interlocked.Increment( ref _hiddenStableIdsVersion );
+        _hiddenStableIds = null;
+    }
 
     public async ValueTask<IReadOnlySet<string>> GetHiddenStableIdsAsync( CancellationToken cancellationToken )
     {
@@ -18,6 +23,8 @@ internal sealed partial class SqliteLauncherPreferenceStore
         {
             return cached;
         }
+
+        var version = Volatile.Read( ref _hiddenStableIdsVersion );
 
         await using var connection = await _personalRead( cancellationToken )
             .ConfigureAwait( false );
@@ -37,7 +44,10 @@ internal sealed partial class SqliteLauncherPreferenceStore
             ids.Add( reader.GetString( 0 ) );
         }
 
-        _hiddenStableIds = ids;
+        if ( Volatile.Read( ref _hiddenStableIdsVersion ) == version )
+        {
+            _hiddenStableIds = ids;
+        }
 
         return ids;
     }

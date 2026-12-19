@@ -90,6 +90,8 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
 
     public IndexExclusion? MatchFile( RepositoryContext parent, string path, CanonicalPathBoundary root )
     {
+        IndexExclusion? match = null;
+
         foreach ( var scope in parent.Scopes )
         {
             var current = ReadRules( scope.Directory, scope.Source );
@@ -100,9 +102,16 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
                 // built, rather than testing a directory-only rule as a file.
                 return Match( path, directory: false, root );
             }
+
+            if ( current.Error is not null )
+            {
+                return new IndexExclusion( IndexExclusionReasons.IgnoreRulesUnavailable, $"{current.Source}: {current.Error}" );
+            }
+
+            match = MatchScopePatterns( current, path, directory: false, match );
         }
 
-        return MatchScopes( parent.Scopes, path, directory: false );
+        return match;
     }
 
     // A root reached through a symbolic link holds paths under both its
@@ -141,14 +150,26 @@ internal sealed class RepositoryIgnorePolicy( IndexPolicyInputs inputs )
                 return new IndexExclusion( IndexExclusionReasons.IgnoreRulesUnavailable, $"{current.Source}: {current.Error}" );
             }
 
-            var relative = Path.GetRelativePath( scope.Directory, path );
+            match = MatchScopePatterns( current, path, directory, match );
+        }
 
-            foreach ( var pattern in current.Patterns )
+        return match;
+    }
+
+    private static IndexExclusion? MatchScopePatterns( ScopedRules current, string path, bool directory, IndexExclusion? match )
+    {
+        if ( current.Patterns.Length == 0 )
+        {
+            return match;
+        }
+
+        var relative = Path.GetRelativePath( current.Directory, path );
+
+        foreach ( var pattern in current.Patterns )
+        {
+            if ( pattern.Matches( relative, directory ) )
             {
-                if ( pattern.Matches( relative, directory ) )
-                {
-                    match = GetPatternExclusion( scope, pattern );
-                }
+                match = GetPatternExclusion( current, pattern );
             }
         }
 

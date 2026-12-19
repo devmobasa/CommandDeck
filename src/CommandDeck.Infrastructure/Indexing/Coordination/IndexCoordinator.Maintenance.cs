@@ -19,6 +19,12 @@ public sealed partial class IndexCoordinator
     private DateTimeOffset? _lastOptimizedAt;
     private string? _optimizationDeferredReason;
     private long _maintenanceDuration;
+    private long? _cleanupMilliseconds;
+    private long? _integrityMilliseconds;
+    private long? _sqliteIntegrityMilliseconds;
+    private long? _projectionConsistencyMilliseconds;
+    private DateTimeOffset? _lastIntegrityCompletedAt;
+    private long? _optimizationMilliseconds;
     internal Func<bool> MaintenancePressure { get; init; } = IndexWriteBudget.UnderPressure;
     private int _maintenanceRunning;
     private Task? _maintenanceTask;
@@ -26,6 +32,7 @@ public sealed partial class IndexCoordinator
 
     public async ValueTask<bool> RunMaintenanceIfDueAsync( CancellationToken cancellationToken )
     {
+        cancellationToken.ThrowIfCancellationRequested( );
         ObjectDisposedException.ThrowIf( _disposed, this );
 
         if ( !_options.Indexing.EnableScheduledMaintenance )
@@ -53,6 +60,7 @@ public sealed partial class IndexCoordinator
         try
         {
             bool retry;
+            bool checkIntegrity;
             lock ( _maintenanceStateLock )
             {
                 // A competing caller can finish between the due check and ownership.
@@ -62,10 +70,7 @@ public sealed partial class IndexCoordinator
                 }
 
                 retry = now < _maintenanceNextRunAt;
-                Interlocked.Increment( ref _scheduledMaintenance );
-                _maintenanceLastStartedAt = now;
-                _maintenanceLastError = null;
-                PersistMaintenanceStateUnderLock( lastRunSucceeded: false );
+                checkIntegrity = _lastIntegrityCompletedAt is null || now - _lastIntegrityCompletedAt >= TimeSpan.FromDays( 1 );
             }
 
             await StartAsync( cancellationToken )
@@ -77,22 +82,50 @@ public sealed partial class IndexCoordinator
                 .WaitAsync( cancellationToken )
                 .ConfigureAwait( false );
 
+            lock ( _maintenanceStateLock )
+            {
+                Interlocked.Increment( ref _scheduledMaintenance );
+                _maintenanceLastStartedAt = now;
+                _maintenanceLastError = null;
+                if ( !retry )
+                {
+                    PersistMaintenanceStateUnderLock( lastRunSucceeded: false );
+                }
+            }
+
             long removed = 0;
+            long? cleanup = null;
+            long? integrityTime = null;
+            CatalogMaintenanceResult? integrity = null;
+            DateTimeOffset? integrityCompletedAt = null;
+            long optimization;
             string? deferred;
             try
             {
                 if ( !retry )
                 {
                     CancelFullScan( );
+                    var phase = Environment.TickCount64;
                     removed = await RemoveStaleIndexedPathsAsync( cancellationToken ).ConfigureAwait( false );
-                    var integrity = await _catalogOperations.CheckIntegrityAsync( cancellationToken ).ConfigureAwait( false );
-                    if ( !integrity.Succeeded )
+                    cleanup = Environment.TickCount64 - phase;
+
+                    if ( checkIntegrity )
                     {
-                        throw new InvalidOperationException( "Scheduled catalog integrity validation failed." );
+                        phase = Environment.TickCount64;
+                        integrity = await _catalogOperations.CheckIntegrityAsync( cancellationToken ).ConfigureAwait( false );
+                        integrityTime = Environment.TickCount64 - phase;
+                        if ( !integrity.Succeeded )
+                        {
+                            throw new InvalidOperationException( "Scheduled catalog integrity validation failed." );
+                        }
+
+                        integrityCompletedAt = _timeProvider.GetUtcNow( );
                     }
                 }
 
+                var optimizationStart = Environment.TickCount64;
                 deferred = await OptimizeWhenQuietAsync( cancellationToken ).ConfigureAwait( false );
+                optimization = Environment.TickCount64 - optimizationStart;
             }
             finally
             {
@@ -105,6 +138,11 @@ public sealed partial class IndexCoordinator
             lock ( _maintenanceStateLock )
             {
                 _maintenanceLastCompletedAt = completed;
+                if ( integrityCompletedAt is not null )
+                {
+                    _lastIntegrityCompletedAt = integrityCompletedAt;
+                }
+
                 if ( !retry )
                 {
                     _maintenanceNextRunAt = completed + MaintenanceInterval;
@@ -113,6 +151,11 @@ public sealed partial class IndexCoordinator
                 }
 
                 _maintenanceDuration = Environment.TickCount64 - started;
+                _cleanupMilliseconds = cleanup;
+                _integrityMilliseconds = integrityTime;
+                _sqliteIntegrityMilliseconds = integrity?.SqliteIntegrityMilliseconds;
+                _projectionConsistencyMilliseconds = integrity?.ProjectionConsistencyMilliseconds;
+                _optimizationMilliseconds = optimization;
                 _maintenanceLastError = null;
                 _optimizationDeferredReason = deferred;
                 _optimizationRetryAt = null;
@@ -121,7 +164,10 @@ public sealed partial class IndexCoordinator
                     _optimizationRetryAt = completed + TimeSpan.FromSeconds( 15 * _optimizationRetries );
                 }
 
-                PersistMaintenanceStateUnderLock( lastRunSucceeded: true );
+                if ( !retry )
+                {
+                    PersistMaintenanceStateUnderLock( lastRunSucceeded: true );
+                }
             }
 
             return true;
@@ -132,6 +178,11 @@ public sealed partial class IndexCoordinator
             {
                 _optimizationRetryAt = null;
                 _maintenanceDuration = Environment.TickCount64 - started;
+                _cleanupMilliseconds = null;
+                _integrityMilliseconds = null;
+                _sqliteIntegrityMilliseconds = null;
+                _projectionConsistencyMilliseconds = null;
+                _optimizationMilliseconds = null;
                 _maintenanceLastError = exception.Message;
                 _maintenanceNextRunAt = _timeProvider.GetUtcNow( ) + MaintenanceInterval;
                 PersistMaintenanceStateUnderLock( lastRunSucceeded: false );
@@ -212,8 +263,23 @@ public sealed partial class IndexCoordinator
                     .ConfigureAwait( false );
             }
 
-            await RunMaintenanceIfDueAsync( cancellationToken )
-                .ConfigureAwait( false );
+            bool ran;
+            try
+            {
+                ran = await RunMaintenanceIfDueAsync( cancellationToken )
+                    .ConfigureAwait( false );
+            }
+            catch ( ObjectDisposedException ) when ( cancellationToken.IsCancellationRequested )
+            {
+                return;
+            }
+
+            if ( !ran && delay <= TimeSpan.Zero )
+            {
+                await Task
+                    .Delay( TimeSpan.FromSeconds( 1 ), _timeProvider, cancellationToken )
+                    .ConfigureAwait( false );
+            }
         }
     }
 
@@ -305,6 +371,12 @@ public sealed partial class IndexCoordinator
                 LastCompletedAt = _maintenanceLastCompletedAt,
                 NextRunAt = NextMaintenanceAt,
                 DurationMilliseconds = _maintenanceDuration,
+                CleanupMilliseconds = _cleanupMilliseconds,
+                LastIntegrityCompletedAt = _lastIntegrityCompletedAt,
+                IntegrityMilliseconds = _integrityMilliseconds,
+                SqliteIntegrityMilliseconds = _sqliteIntegrityMilliseconds,
+                ProjectionConsistencyMilliseconds = _projectionConsistencyMilliseconds,
+                OptimizationMilliseconds = _optimizationMilliseconds,
                 LastOptimizedAt = _lastOptimizedAt,
                 OptimizationDeferredReason = _optimizationDeferredReason,
                 LastError = _maintenanceLastError,
@@ -318,6 +390,7 @@ public sealed partial class IndexCoordinator
         _maintenanceLastStartedAt = FromUnixMilliseconds( state.LastStartedUnixMilliseconds );
         _maintenanceLastCompletedAt = FromUnixMilliseconds( state.LastCompletedUnixMilliseconds );
         _maintenanceNextRunAt = FromUnixMilliseconds( state.NextRunUnixMilliseconds );
+        _lastIntegrityCompletedAt = FromUnixMilliseconds( state.LastIntegrityUnixMilliseconds );
         _maintenanceLastError = state.LastError;
         _maintenanceRemovedStalePathCount = state.RemovedStalePathCount;
     }
@@ -330,6 +403,7 @@ public sealed partial class IndexCoordinator
             NextRunUnixMilliseconds = _maintenanceNextRunAt?.ToUnixTimeMilliseconds( ),
             LastError = _maintenanceLastError,
             RemovedStalePathCount = _maintenanceRemovedStalePathCount,
+            LastIntegrityUnixMilliseconds = _lastIntegrityCompletedAt?.ToUnixTimeMilliseconds( ),
             LastRunSucceeded = lastRunSucceeded
         } );
 

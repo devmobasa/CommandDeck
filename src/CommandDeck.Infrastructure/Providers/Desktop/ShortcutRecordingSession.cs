@@ -154,8 +154,17 @@ public sealed class ShortcutRecordingSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync( )
     {
-        await StopAsync( ).ConfigureAwait( false );
-        await _watchdog.DisposeAsync( ).ConfigureAwait( false );
-        _gate.Dispose( );
+        try
+        {
+            await StopAsync( ).ConfigureAwait( false );
+        }
+        catch ( Exception exception ) when ( exception is IOException or InvalidOperationException )
+        {
+        }
+        finally
+        {
+            await _watchdog.DisposeAsync( ).ConfigureAwait( false );
+            _gate.Dispose( );
+        }
     }
 }

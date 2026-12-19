@@ -415,6 +415,51 @@ public sealed partial class UnixProtocolServer
 
         public ValueTask WriteAsync( ProtocolMessage message ) => WriteCancellableAsync( message, CancellationToken.None );
 
+        public async ValueTask WriteBatchAsync( List<ProtocolMessage> messages, CancellationToken cancellationToken )
+        {
+            if ( messages.Count == 0 )
+            {
+                return;
+            }
+
+            using CancellationTokenSource deadline = new( TimeSpan.FromSeconds( 5 ) );
+            using var close = deadline.Token.Register( _socket.Dispose );
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken, deadline.Token );
+
+            cancellationToken = linked.Token;
+
+            await _gate
+                .WaitAsync( cancellationToken )
+                .ConfigureAwait( false );
+
+            try
+            {
+                var previousAutoFlush = _writer.AutoFlush;
+                _writer.AutoFlush = false;
+
+                try
+                {
+                    foreach ( var message in messages )
+                    {
+                        await WriteFrameLineAsync( message, cancellationToken )
+                            .ConfigureAwait( false );
+                    }
+
+                    await _writer
+                        .FlushAsync( cancellationToken )
+                        .ConfigureAwait( false );
+                }
+                finally
+                {
+                    _writer.AutoFlush = previousAutoFlush;
+                }
+            }
+            finally
+            {
+                _gate.Release( );
+            }
+        }
+
         public async ValueTask WriteCancellableAsync( ProtocolMessage message, CancellationToken cancellationToken )
         {
             using CancellationTokenSource deadline = new( TimeSpan.FromSeconds( 5 ) );
@@ -429,25 +474,31 @@ public sealed partial class UnixProtocolServer
 
             try
             {
-                var line = ProtocolJson.SerializeMessage( message );
-                if ( ProtocolJson.Utf8ByteCount( line ) > ProtocolLimits.MaximumResponseBytes )
-                {
-                    line = ProtocolJson.SerializeMessage( new ProtocolMessage
-                    {
-                        RequestId = message.RequestId,
-                        Type = ProtocolMessageTypes.Error,
-                        Error = "Response exceeds the protocol frame limit."
-                    } );
-                }
-
-                await _writer
-                    .WriteLineAsync( line.AsMemory( ), cancellationToken )
+                await WriteFrameLineAsync( message, cancellationToken )
                     .ConfigureAwait( false );
             }
             finally
             {
                 _gate.Release( );
             }
+        }
+
+        private async ValueTask WriteFrameLineAsync( ProtocolMessage message, CancellationToken cancellationToken )
+        {
+            var line = ProtocolJson.SerializeMessage( message );
+            if ( ProtocolJson.Utf8ByteCount( line ) > ProtocolLimits.MaximumResponseBytes )
+            {
+                line = ProtocolJson.SerializeMessage( new ProtocolMessage
+                {
+                    RequestId = message.RequestId,
+                    Type = ProtocolMessageTypes.Error,
+                    Error = "Response exceeds the protocol frame limit."
+                } );
+            }
+
+            await _writer
+                .WriteLineAsync( line.AsMemory( ), cancellationToken )
+                .ConfigureAwait( false );
         }
 
         public ValueTask DoneAsync( long requestId, SearchCompletion? searchCompletion = null ) =>

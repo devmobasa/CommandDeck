@@ -102,10 +102,6 @@ internal sealed partial class ClipboardPayloadLedger( SqliteConnection connectio
         {
             RequireAdmitted( reservation );
             directory.Publish( payload.Id );
-
-            Execute( "UPDATE clipboard_payloads SET actual=$actual,digest=$digest WHERE id=$id AND state=0", ("$actual", payload.Length),
-                ("$digest", payload.Digest), ("$id", payload.Id.ToString( "N" )) );
-
             reservation.Completed.Add( payload );
         }
     }
@@ -142,7 +138,8 @@ internal sealed partial class ClipboardPayloadLedger( SqliteConnection connectio
 
                 foreach ( var payload in retained )
                 {
-                    Execute( "UPDATE clipboard_payloads SET state=1,charge=actual WHERE id=$id", ("$id", payload.Id.ToString( "N" )) );
+                    Execute( "UPDATE clipboard_payloads SET state=1,charge=$actual,actual=$actual,digest=$digest WHERE id=$id",
+                        ("$actual", payload.Length), ("$digest", payload.Digest), ("$id", payload.Id.ToString( "N" )) );
                 }
 
                 publishEntry( connection, Array.AsReadOnly( retained ) );
@@ -185,25 +182,54 @@ internal sealed partial class ClipboardPayloadLedger( SqliteConnection connectio
             }
 
             reader.Close( );
-            var removed = 0;
+            if ( garbage.Count == 0 )
+            {
+                return 0;
+            }
+
+            List<Guid> cleaned = new( garbage.Count );
+            var unlinkedAny = false;
 
             foreach ( var id in garbage )
             {
                 try
                 {
-                    directory.Delete( id, true );
-                    directory.Delete( id, false );
+                    unlinkedAny |= directory.DeleteWithoutFlush( id, true );
+                    unlinkedAny |= directory.DeleteWithoutFlush( id, false );
                 }
                 catch ( IOException )
                 {
                     continue;
                 }
 
-                Execute( "DELETE FROM clipboard_payloads WHERE id=$id AND state=2", ("$id", id.ToString( "N" )) );
-                removed++;
+                cleaned.Add( id );
             }
 
-            return removed;
+            if ( unlinkedAny )
+            {
+                directory.FlushDirectoryChanges( );
+            }
+
+            if ( cleaned.Count == 0 )
+            {
+                return 0;
+            }
+
+            Transaction( ( ) =>
+            {
+                using var delete = connection.CreateCommand( );
+                delete.CommandText = "DELETE FROM clipboard_payloads WHERE id=$id AND state=2";
+                var idParameter = delete.Parameters.Add( "$id", SqliteType.Text );
+                delete.Prepare( );
+
+                foreach ( var id in cleaned )
+                {
+                    idParameter.Value = id.ToString( "N" );
+                    delete.ExecuteNonQuery( );
+                }
+            } );
+
+            return cleaned.Count;
         }
     }
 

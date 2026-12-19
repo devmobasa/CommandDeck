@@ -27,8 +27,15 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
         }
         finally
         {
-            settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size={cache}; PRAGMA shrink_memory;" );
-            settings.ExecuteNonQuery( );
+            try
+            {
+                settings.CommandText = FormattableString.Invariant( $"PRAGMA main.cache_size={cache}; PRAGMA shrink_memory;" );
+                settings.ExecuteNonQuery( );
+            }
+            catch ( SqliteException )
+            {
+                SqliteConnection.ClearPool( connection );
+            }
         }
     }
 
@@ -197,47 +204,160 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
             return identity;
         }
 
+        await using var deleteCommand = CreatePurgeDeleteCommand( connection, transaction );
+        await using var updateFtsCommand = CreatePurgeUpdateFtsCommand( connection, transaction );
+        await using var updateItemsCommand = CreatePurgeUpdateItemsCommand( connection, transaction );
+
+        await deleteCommand.PrepareAsync( cancellationToken ).ConfigureAwait( false );
+        await updateFtsCommand.PrepareAsync( cancellationToken ).ConfigureAwait( false );
+        await updateItemsCommand.PrepareAsync( cancellationToken ).ConfigureAwait( false );
+
         foreach ( var path in affected )
         {
-            var root = policy.FindRoot( path );
-            var previous = previousPolicy.FindRoot( path );
-            var unchangedPolicy = HasSameRootPolicy( root, previous, Identity );
-            var keep = IsObservedRootPath( root, policy, path );
-            var fields = root is null ? default : FileIndexPolicyResolver.Resolve( root.Value.Options, path );
-            await using var command = connection.CreateCommand( );
-            command.Transaction = transaction;
+            cancellationToken.ThrowIfCancellationRequested( );
 
-            command.CommandText = """
-                                  DELETE FROM catalog_fts WHERE rowid IN (
-                                      SELECT fts_rowid FROM catalog_items WHERE path = $path
-                                      AND ((source_id = $config AND $configKeep = 0) OR (source_id = $files AND $keep = 0)));
-                                  DELETE FROM catalog_items WHERE path = $path
-                                      AND ((source_id = $config AND $configKeep = 0) OR (source_id = $files AND $keep = 0));
-                                  UPDATE catalog_fts SET body = CASE WHEN $content THEN body ELSE '' END,
-                                      title = CASE WHEN $title THEN title ELSE '' END,
-                                      subtitle = CASE WHEN $metadata THEN subtitle ELSE '' END,
-                                      path = CASE WHEN $metadata THEN path ELSE '' END
-                                  WHERE rowid IN (SELECT fts_rowid FROM catalog_items WHERE path = $path AND source_id = $files);
-                                  UPDATE catalog_items SET title_in_search = title_in_search AND $title,
-                                      metadata_in_search = metadata_in_search AND $metadata,
-                                      index_policy_json = $policy
-                                  WHERE path = $path AND source_id = $files;
-                                  """;
-
-            command.Parameters.AddWithValue( "$path", path );
-            command.Parameters.AddWithValue( "$files", SourceIds.Files );
-            command.Parameters.AddWithValue( "$config", SourceIds.Configuration );
-            command.Parameters.AddWithValue( "$keep", keep );
-            command.Parameters.AddWithValue( "$configKeep", keep && fields.IncludeContent && unchangedPolicy );
-            command.Parameters.AddWithValue( "$content", fields.IncludeContent && unchangedPolicy );
-            command.Parameters.AddWithValue( "$title", fields.IncludeFileName );
-            command.Parameters.AddWithValue( "$metadata", fields.IncludeMetadata );
-            command.Parameters.AddWithValue( "$policy", SerializeFieldProvenance( fields ) );
-
-            await command
-                .ExecuteNonQueryAsync( cancellationToken )
+            await PurgeAffectedPathAsync( path, previousPolicy, policy, Identity, deleteCommand, updateFtsCommand, updateItemsCommand, cancellationToken )
                 .ConfigureAwait( false );
         }
+    }
+
+    private static async ValueTask PurgeAffectedPathAsync( string path, IndexExclusionPolicy previousPolicy, IndexExclusionPolicy policy,
+        Func<IndexRootOptions, string> identity, SqliteCommand deleteCommand, SqliteCommand updateFtsCommand, SqliteCommand updateItemsCommand,
+        CancellationToken cancellationToken )
+    {
+        var root = policy.FindRoot( path );
+        var previous = previousPolicy.FindRoot( path );
+        var unchangedPolicy = HasSameRootPolicy( root, previous, identity );
+        var keep = IsObservedRootPath( root, policy, path );
+
+        if ( keep && unchangedPolicy && previousPolicy.ShouldObserve( path ) )
+        {
+            return;
+        }
+
+        var fields = root is null ? default : FileIndexPolicyResolver.Resolve( root.Value.Options, path );
+        var configKeep = keep && fields.IncludeContent && unchangedPolicy;
+
+        if ( !keep || !configKeep )
+        {
+            await DeletePurgedPathAsync( deleteCommand, path, keep, configKeep, cancellationToken )
+                .ConfigureAwait( false );
+        }
+
+        if ( !keep )
+        {
+            return;
+        }
+
+        var keepContent = fields.IncludeContent && unchangedPolicy;
+
+        if ( !keepContent || !fields.IncludeFileName || !fields.IncludeMetadata )
+        {
+            await UpdatePurgedFtsAsync( updateFtsCommand, path, keepContent, fields, cancellationToken )
+                .ConfigureAwait( false );
+        }
+
+        await UpdatePurgedItemAsync( updateItemsCommand, path, fields, cancellationToken )
+            .ConfigureAwait( false );
+    }
+
+    private static ValueTask DeletePurgedPathAsync( SqliteCommand command, string path, bool keep, bool configKeep,
+        CancellationToken cancellationToken )
+    {
+        command.Parameters["$path"].Value = path;
+        command.Parameters["$keep"].Value = keep ? 1 : 0;
+        command.Parameters["$configKeep"].Value = configKeep ? 1 : 0;
+
+        return new ValueTask( command.ExecuteNonQueryAsync( cancellationToken ) );
+    }
+
+    private static ValueTask UpdatePurgedFtsAsync( SqliteCommand command, string path, bool keepContent, FileIndexPolicy fields,
+        CancellationToken cancellationToken )
+    {
+        command.Parameters["$path"].Value = path;
+        command.Parameters["$content"].Value = keepContent ? 1 : 0;
+        command.Parameters["$title"].Value = fields.IncludeFileName ? 1 : 0;
+        command.Parameters["$metadata"].Value = fields.IncludeMetadata ? 1 : 0;
+
+        return new ValueTask( command.ExecuteNonQueryAsync( cancellationToken ) );
+    }
+
+    private static ValueTask UpdatePurgedItemAsync( SqliteCommand command, string path, FileIndexPolicy fields, CancellationToken cancellationToken )
+    {
+        command.Parameters["$path"].Value = path;
+        command.Parameters["$title"].Value = fields.IncludeFileName ? 1 : 0;
+        command.Parameters["$metadata"].Value = fields.IncludeMetadata ? 1 : 0;
+        command.Parameters["$policy"].Value = SerializeFieldProvenance( fields );
+
+        return new ValueTask( command.ExecuteNonQueryAsync( cancellationToken ) );
+    }
+
+    private static SqliteCommand CreatePurgeDeleteCommand( SqliteConnection connection, SqliteTransaction transaction )
+    {
+        var command = connection.CreateCommand( );
+        command.Transaction = transaction;
+
+        command.CommandText = """
+                              DELETE FROM catalog_fts WHERE rowid IN (
+                                  SELECT fts_rowid FROM catalog_items WHERE path = $path
+                                  AND ((source_id = $config AND $configKeep = 0) OR (source_id = $files AND $keep = 0)));
+                              DELETE FROM catalog_items WHERE path = $path
+                                  AND ((source_id = $config AND $configKeep = 0) OR (source_id = $files AND $keep = 0));
+                              """;
+
+        command.Parameters.Add( "$path", SqliteType.Text );
+        command.Parameters.AddWithValue( "$files", SourceIds.Files );
+        command.Parameters.AddWithValue( "$config", SourceIds.Configuration );
+        command.Parameters.Add( "$keep", SqliteType.Integer );
+        command.Parameters.Add( "$configKeep", SqliteType.Integer );
+
+        return command;
+    }
+
+    private static SqliteCommand CreatePurgeUpdateFtsCommand( SqliteConnection connection, SqliteTransaction transaction )
+    {
+        var command = connection.CreateCommand( );
+        command.Transaction = transaction;
+
+        command.CommandText = """
+                              UPDATE catalog_fts SET body = CASE WHEN $content THEN body ELSE '' END,
+                                  title = CASE WHEN $title THEN title ELSE '' END,
+                                  subtitle = CASE WHEN $metadata THEN subtitle ELSE '' END,
+                                  path = CASE WHEN $metadata THEN path ELSE '' END
+                              WHERE rowid IN (SELECT fts_rowid FROM catalog_items WHERE path = $path AND source_id = $files);
+                              """;
+
+        command.Parameters.Add( "$path", SqliteType.Text );
+        command.Parameters.AddWithValue( "$files", SourceIds.Files );
+        command.Parameters.Add( "$content", SqliteType.Integer );
+        command.Parameters.Add( "$title", SqliteType.Integer );
+        command.Parameters.Add( "$metadata", SqliteType.Integer );
+
+        return command;
+    }
+
+    private static SqliteCommand CreatePurgeUpdateItemsCommand( SqliteConnection connection, SqliteTransaction transaction )
+    {
+        var command = connection.CreateCommand( );
+        command.Transaction = transaction;
+
+        command.CommandText = """
+                              UPDATE catalog_items SET title_in_search = title_in_search AND $title,
+                                  metadata_in_search = metadata_in_search AND $metadata,
+                                  index_policy_json = $policy
+                              WHERE path = $path AND source_id = $files
+                                AND (title_in_search <> (title_in_search AND $title)
+                                  OR metadata_in_search <> (metadata_in_search AND $metadata)
+                                  OR index_policy_json IS NOT $policy);
+                              """;
+
+        command.Parameters.Add( "$path", SqliteType.Text );
+        command.Parameters.AddWithValue( "$files", SourceIds.Files );
+        command.Parameters.Add( "$title", SqliteType.Integer );
+        command.Parameters.Add( "$metadata", SqliteType.Integer );
+        command.Parameters.Add( "$policy", SqliteType.Text );
+
+        return command;
     }
 
     // An indexed folder at or below the excluded one keeps its own policy, so
@@ -254,7 +374,7 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
         CancellationToken cancellationToken )
     {
         const string below = "+source_id IN ($files, $config) AND (path = $folder OR (path >= $lower AND path < $upper))";
-        var prefix = Path.TrimEndingDirectorySeparator( folder ) + Path.DirectorySeparatorChar;
+        var prefix = FolderPrefix( folder );
         await using var command = connection.CreateCommand( );
         command.Transaction = transaction;
         command.CommandText = $"""
@@ -291,7 +411,7 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
 
             if ( scopeFolders is not null )
             {
-                var prefix = Path.TrimEndingDirectorySeparator( folder ) + Path.DirectorySeparatorChar;
+                var prefix = FolderPrefix( folder );
                 paths.Parameters.AddWithValue( "$folder", folder );
                 paths.Parameters.AddWithValue( "$lower", prefix );
                 paths.Parameters.AddWithValue( "$upper", prefix[..^1] + ( char ) (prefix[^1] + 1) );
@@ -349,6 +469,13 @@ internal sealed partial class SqliteLauncherPreferenceStore : IIndexRootChangeSt
                previous is not null &&
                root.Value.Boundary.CanonicalRoot == previous.Value.Boundary.CanonicalRoot &&
                identity( root.Value.Options ) == identity( previous.Value.Options );
+    }
+
+    private static string FolderPrefix( string folder )
+    {
+        var trimmed = Path.TrimEndingDirectorySeparator( folder );
+
+        return Path.EndsInDirectorySeparator( trimmed ) ? trimmed : trimmed + Path.DirectorySeparatorChar;
     }
 
     private static bool IsObservedRootPath( (CanonicalPathBoundary Boundary, IndexRootOptions Options)? root, IndexExclusionPolicy policy, string path )

@@ -6,6 +6,7 @@ Common.CommandDeck {
 
   desktopIntegration: Common.HyprlandDesktopIntegration {
     shell: root.shell
+    launcherOpened: root.opened
   }
   themeTokenSource: Qt.resolvedUrl("ThemeTokens.qml")
 

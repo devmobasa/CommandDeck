@@ -19,7 +19,7 @@ internal sealed record PackageProcessResult
 /// </summary>
 internal static class BoundedProcess
 {
-    private const int InitialCaptureBytes = 64 * ByteUnits.BytesPerKibibyte;
+    private const int InitialCaptureBytes = 4 * ByteUnits.BytesPerKibibyte;
     private const int ReadBufferBytes = 8 * ByteUnits.BytesPerKibibyte;
     public const int DefaultOutputLimitBytes = ByteUnits.BytesPerMebibyte;
 
@@ -54,11 +54,18 @@ internal static class BoundedProcess
             return StartFailure( );
         }
 
-        var truncated = false;
+        var truncated = 0;
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken );
         timeoutSource.CancelAfter( timeout );
-        var outputTask = ReadAsync( process.StandardOutput, maximumOutputBytes, ( ) => truncated = true, timeoutSource.Token );
-        var errorTask = ReadAsync( process.StandardError, maximumOutputBytes, ( ) => truncated = true, timeoutSource.Token );
+
+        void OnOutputExceeded( )
+        {
+            Interlocked.Exchange( ref truncated, 1 );
+            TryKill( process );
+        }
+
+        var outputTask = ReadAsync( process.StandardOutput, maximumOutputBytes, OnOutputExceeded, timeoutSource.Token );
+        var errorTask = ReadAsync( process.StandardError, maximumOutputBytes, OnOutputExceeded, timeoutSource.Token );
         var readers = Task.WhenAll( outputTask, errorTask );
         var timedOut = false;
 
@@ -102,7 +109,7 @@ internal static class BoundedProcess
             StandardOutput = standardOutput,
             StandardError = standardError,
             TimedOut = timedOut,
-            OutputLimitExceeded = truncated
+            OutputLimitExceeded = Volatile.Read( ref truncated ) != 0
         };
     }
 

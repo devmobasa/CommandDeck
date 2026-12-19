@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -35,11 +36,14 @@ public delegate ValueTask<ProcessResult> BoundedProcessRunner( string fileName, 
 public static partial class ProcessRunner
 {
     private const int InitialOutputCapacityBytes = 4_096;
-    private const int MaximumInitialOutputCapacityBytes = 64 * ByteUnits.BytesPerKibibyte;
     private const int OutputReadBufferBytes = 8 * ByteUnits.BytesPerKibibyte;
     private const int MemoryPollMilliseconds = 20;
 
     private const string LinuxSetsidExecutable = "/usr/bin/setsid";
+    private static readonly Lazy<bool> HasLinuxResourceLimit = new( static ( ) =>
+        OperatingSystem.IsLinux( ) && IsExecutableFile( LinuxExecutablePaths.ResourceLimitPath ) );
+    private static readonly Lazy<bool> HasLinuxSetsid = new( static ( ) =>
+        OperatingSystem.IsLinux( ) && IsExecutableFile( LinuxSetsidExecutable ) );
     private const int DefaultMaximumStandardOutputBytes = ByteUnits.BytesPerMebibyte;
     private const int DefaultMaximumStandardErrorBytes = 64 * ByteUnits.BytesPerKibibyte;
 
@@ -189,6 +193,16 @@ public static partial class ProcessRunner
                 // Preserve the input, process, or cancellation failure after observing drains.
             }
 
+            monitorCancellation.Cancel( );
+
+            try
+            {
+                await monitorTask.ConfigureAwait( false );
+            }
+            catch ( Exception )
+            {
+            }
+
             throw;
         }
         finally
@@ -278,12 +292,12 @@ public static partial class ProcessRunner
 
     private static bool CanApplyResourceLimit( [System.Diagnostics.CodeAnalysis.NotNullWhen( true )] ProcessExecutionLimits? limits )
     {
-        return limits is not null && OperatingSystem.IsLinux( ) && IsExecutableFile( LinuxExecutablePaths.ResourceLimitPath );
+        return limits is { MaximumMemoryBytes: < long.MaxValue } && HasLinuxResourceLimit.Value;
     }
 
     private static bool CanCreateProcessGroup( )
     {
-        return OperatingSystem.IsLinux( ) && IsExecutableFile( LinuxSetsidExecutable );
+        return HasLinuxSetsid.Value;
     }
 
     private static ProcessStartInfo CreateProcessStartInfo( string processFileName, bool redirectStandardInput, string? workingDirectory )
@@ -327,10 +341,10 @@ public static partial class ProcessRunner
 
     private static async Task<BoundedReadResult> ReadOutputAsync( Stream stream, int? maximumBytes, Action exceeded, CancellationToken cancellationToken )
     {
-        var capacity = maximumBytes is null ? InitialOutputCapacityBytes : Math.Min( maximumBytes.Value, MaximumInitialOutputCapacityBytes );
+        var capacity = maximumBytes is null ? InitialOutputCapacityBytes : Math.Min( maximumBytes.Value, InitialOutputCapacityBytes );
 
         using MemoryStream captured = new( capacity );
-        var buffer = new byte[OutputReadBufferBytes];
+        var buffer = ArrayPool<byte>.Shared.Rent( OutputReadBufferBytes );
         var limitExceeded = false;
 
         try
@@ -338,7 +352,7 @@ public static partial class ProcessRunner
             while ( true )
             {
                 var read = await stream
-                    .ReadAsync( buffer, cancellationToken )
+                    .ReadAsync( buffer.AsMemory( 0, OutputReadBufferBytes ), cancellationToken )
                     .ConfigureAwait( false );
 
                 if ( read == 0 )
@@ -363,8 +377,16 @@ public static partial class ProcessRunner
         {
             // The caller classifies timeout versus cancellation after cleanup.
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return( buffer );
+        }
 
-        return new BoundedReadResult( Encoding.UTF8.GetString( captured.GetBuffer( ), 0, checked(( int ) captured.Length) ), limitExceeded );
+        var text = captured.Length == 0
+            ? string.Empty
+            : Encoding.UTF8.GetString( captured.GetBuffer( ), 0, checked(( int ) captured.Length) );
+
+        return new BoundedReadResult( text, limitExceeded );
     }
 
     private static int WritableOutputBytes( int? maximumBytes, int read, MemoryStream captured )
@@ -400,10 +422,15 @@ public static partial class ProcessRunner
 
     private static async Task MonitorMemoryAsync( Process process, int processGroupId, long maximumBytes, Action exceeded, CancellationToken cancellationToken )
     {
-        while ( !process.HasExited )
+        while ( !cancellationToken.IsCancellationRequested )
         {
             try
             {
+                if ( process.HasExited )
+                {
+                    return;
+                }
+
                 process.Refresh( );
 
                 if ( process.WorkingSet64 > maximumBytes )
@@ -414,7 +441,7 @@ public static partial class ProcessRunner
                     return;
                 }
             }
-            catch ( InvalidOperationException )
+            catch ( Exception exception ) when ( exception is InvalidOperationException or ObjectDisposedException )
             {
                 return;
             }

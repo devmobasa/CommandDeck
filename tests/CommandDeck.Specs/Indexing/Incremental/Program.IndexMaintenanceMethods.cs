@@ -161,6 +161,46 @@ public static partial class Program
         }
     }
 
+    private static async Task ScheduledIntegrityRunsDailyAsync( )
+    {
+        var temporary = SpecTemporaryFiles.PathFor( $"commanddeck-daily-integrity-{Guid.NewGuid( ):N}" );
+        Directory.CreateDirectory( temporary );
+        var options = CreateIndexOperationsOptions( temporary, [temporary], enableIncrementalIndexing: false, enableScheduledMaintenance: true );
+        var start = new DateTimeOffset( 2035, 1, 2, 3, 4, 5, TimeSpan.Zero );
+        AdjustableTimeProvider clock = new( start );
+        try
+        {
+            await using SqliteCatalog catalog = new( options.Storage );
+            await catalog.InitializeAsync( CancellationToken.None );
+            // The six-field file predates independent integrity scheduling.
+            await File.WriteAllTextAsync( options.Storage.DatabasePath + ".index-maintenance",
+                FormattableString.Invariant( $"||{start.ToUnixTimeMilliseconds( )}||0|0" ) );
+
+            for ( var hours = 0; hours <= 24; hours += 6 )
+            {
+                await using IndexCoordinator indexer = new( catalog, catalog, options, clock );
+                True( await indexer.RunMaintenanceIfDueAsync( CancellationToken.None ) );
+                var run = (await indexer.GetIncrementalStatusAsync( CancellationToken.None )).Maintenance;
+                True( run is { LastError: null, CleanupMilliseconds: >= 0, OptimizationMilliseconds: >= 0 } );
+                Equal( hours == 24 ? start.AddDays( 1 ) : start, run.LastIntegrityCompletedAt );
+                if ( hours is 0 or 24 )
+                {
+                    True( run is { IntegrityMilliseconds: >= 0, SqliteIntegrityMilliseconds: >= 0, ProjectionConsistencyMilliseconds: >= 0 } );
+                }
+                else
+                {
+                    True( run is { IntegrityMilliseconds: null, SqliteIntegrityMilliseconds: null, ProjectionConsistencyMilliseconds: null } );
+                }
+
+                clock.Advance( TimeSpan.FromHours( 6 ) );
+            }
+        }
+        finally
+        {
+            Directory.Delete( temporary, recursive: true );
+        }
+    }
+
     private sealed class AdjustableTimeProvider( DateTimeOffset utcNow ) : TimeProvider
     {
         private DateTimeOffset _utcNow = utcNow;
@@ -233,6 +273,7 @@ public static partial class Program
             clock.Advance( TimeSpan.FromMinutes( 1 ) );
             True( await indexer.RunMaintenanceIfDueAsync( default ) );
             var deferred = (await indexer.GetIncrementalStatusAsync( default )).Maintenance;
+            True( deferred is { CleanupMilliseconds: >= 0, IntegrityMilliseconds: >= 0, OptimizationMilliseconds: >= 0 } );
             Equal( "pressure", deferred.OptimizationDeferredReason );
             True( deferred.LastCompletedAt.HasValue && !deferred.LastOptimizedAt.HasValue );
             busy = false;
@@ -246,6 +287,7 @@ public static partial class Program
             True( await indexer.RunMaintenanceIfDueAsync( default ) );
             var idle = (await indexer.GetIncrementalStatusAsync( default )).Maintenance;
             True( idle.LastError is null, idle.LastError ?? string.Empty );
+            True( idle is { CleanupMilliseconds: null, IntegrityMilliseconds: null, OptimizationMilliseconds: >= 0 } );
             Equal( clock.GetUtcNow( ), idle.LastOptimizedAt );
             True( idle.OptimizationDeferredReason is null );
             clock.Advance( TimeSpan.FromMinutes( 1 ) );

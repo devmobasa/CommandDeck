@@ -31,7 +31,16 @@ internal sealed class IndexStoragePaths
             .. databases.SelectMany( static value => new[] { value, value + WriteAheadLogSuffix, value + SharedMemorySuffix, value + RollbackJournalSuffix } )
         ];
 
-        _prefixes = [.. databases.Select( static value => value + IndexSidecarPrefix )];
+        _prefixes =
+        [
+            .. databases.SelectMany( static value => new[]
+            {
+                value + IndexSidecarPrefix,
+                value + ".clipboard.",
+                value + ".extensions",
+                value + ".exchange-rates"
+            } )
+        ];
     }
 
     public bool Contains( string path )

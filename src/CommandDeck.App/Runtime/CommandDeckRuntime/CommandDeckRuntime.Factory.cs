@@ -119,8 +119,8 @@ public sealed partial class CommandDeckRuntime
                 var extensionSearch = new ExtensionSearchService( extensions, new ExtensionSearchWorker( extensions, extensionLauncher ) );
 
                 resources.Own( extensionSearch );
-                HerdrClient herdr = new( log: AppLog.Warning );
-                HerdrAppClient herdrApp = new( log: AppLog.Warning );
+                HerdrClient herdr = new( log: AppLog.Warning, notice: AppLog.Info );
+                HerdrAppClient herdrApp = new( log: AppLog.Warning, notice: AppLog.Info );
                 HeyClient hey = new( );
 
                 // Settings can turn the menu state on or off at run time.
@@ -138,7 +138,7 @@ public sealed partial class CommandDeckRuntime
                     new ExtensionCommandProvider( extensions, catalog.LauncherPreferences ),
                     extensionSearch,
                     new HyprlandProvider( catalog ),
-                    new HerdrProvider( herdr, herdrApp ),
+                    new HerdrProvider( herdr, herdrApp, cacheLifetime: TimeSpan.FromMilliseconds( 1500 ), unavailableBackoff: TimeSpan.FromSeconds( 8 ) ),
                     new HeyProvider( hey ),
                     new AiCommandProvider( ( ) => runtime?.EffectiveAiOptions ?? options.Ai, ( ) => runtime?.SelectedAnswerBackendId( ) ),
                     new AgentCommandProvider( ( ) => runtime?.AgentRowState( ) ),

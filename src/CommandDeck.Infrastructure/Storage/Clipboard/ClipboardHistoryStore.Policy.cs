@@ -257,27 +257,41 @@ public sealed partial class ClipboardHistoryStore
     // entry bound, so only expiry needs a timer.
     internal async Task PruneThenWaitForExpiryAsync( CancellationToken cancellationToken )
     {
-        TimeSpan delay;
+        TimeSpan? delay;
+        Task? changeSignal = null;
 
         lock ( _gate )
         {
             Prune( );
             delay = MigrationRequired( ) ? MaximumPruneInterval : NextExpiryDelay( );
+            if ( delay is null )
+            {
+                changeSignal = _captureChange.Task;
+            }
+        }
+
+        if ( changeSignal is not null )
+        {
+            await changeSignal
+                .WaitAsync( cancellationToken )
+                .ConfigureAwait( false );
+
+            return;
         }
 
         await Task
-            .Delay( delay, _time, cancellationToken )
+            .Delay( delay!.Value, _time, cancellationToken )
             .ConfigureAwait( false );
     }
 
-    private TimeSpan NextExpiryDelay( )
+    private TimeSpan? NextExpiryDelay( )
     {
         using var command = _connection.CreateCommand( );
         command.CommandText = "SELECT min(copied) FROM entries WHERE pinned=0";
 
         if ( command.ExecuteScalar( ) is not long oldest )
         {
-            return MaximumPruneInterval;
+            return null;
         }
 
         // Pruning deletes an entry once the cutoff has passed its copy second. Offsets from the Unix

@@ -90,12 +90,20 @@ public sealed class ScriptCommandProvider( IReadOnlyList<string> directories ) :
     {
         ArgumentNullException.ThrowIfNull( action );
 
-        var path = action.Arguments[ManifestArgument];
+        if ( !action.Arguments.TryGetValue( ManifestArgument, out var path ) || string.IsNullOrWhiteSpace( path ) )
+        {
+            return ActionExecutionResult.Failure( "The script command is missing its manifest path." );
+        }
+
+        if ( !action.Arguments.TryGetValue( DigestArgument, out var expectedDigest ) )
+        {
+            return ActionExecutionResult.Failure( "The script command is missing its manifest digest." );
+        }
 
         var (manifest, digest) = await ReadAsync( path, cancellationToken )
             .ConfigureAwait( false );
 
-        if ( digest != action.Arguments[DigestArgument] )
+        if ( digest != expectedDigest )
         {
             return ActionExecutionResult.Failure( "The script manifest changed. Search again before running it." );
         }
@@ -137,7 +145,18 @@ public sealed class ScriptCommandProvider( IReadOnlyList<string> directories ) :
         // Whole-argument substitution keeps user input in one argv entry, including empty/spaced values.
         var input = inputs.FirstOrDefault( input => argument == "{" + input.Name + "}" );
 
-        return input is null ? argument : values[ActionArgumentNames.InputPrefix + input.Name];
+        if ( input is null )
+        {
+            return argument;
+        }
+
+        var key = ActionArgumentNames.InputPrefix + input.Name;
+        if ( !values.TryGetValue( key, out var value ) )
+        {
+            throw new InvalidOperationException( $"Missing required script input '{input.Name}'." );
+        }
+
+        return value;
     }
 
     private static async Task<(ScriptCommandManifest Manifest, string Digest)> ReadAsync( string path, CancellationToken cancellationToken )

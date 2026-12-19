@@ -47,15 +47,26 @@ public sealed partial class SqliteCatalog
                                                                    OR substr({itemAlias}.path, 1, length($search_home_prefix)) = $search_home_prefix)
                                                                   """;
 
+    private static string? _cachedRawHome;
+    private static string? _cachedCanonicalHome;
+    private static string? _cachedCanonicalHomePrefix;
+
     internal static void AddHomeSearchParameters( SqliteCommand command )
     {
-        var home = PathExpansion.Expand( "~" );
-        if ( CanonicalPathBoundary.TryCreate( home, out var boundary ) )
+        var raw = PathExpansion.Expand( "~" );
+        var home = _cachedCanonicalHome;
+        var prefix = _cachedCanonicalHomePrefix;
+
+        if ( !string.Equals( raw, _cachedRawHome, StringComparison.Ordinal ) || home is null || prefix is null )
         {
-            home = boundary!.CanonicalRoot;
+            home = CanonicalPathBoundary.TryCreate( raw, out var boundary ) ? boundary!.CanonicalRoot : raw;
+            prefix = Path.EndsInDirectorySeparator( home ) ? home : home + Path.DirectorySeparatorChar;
+            _cachedCanonicalHome = home;
+            _cachedCanonicalHomePrefix = prefix;
+            _cachedRawHome = raw;
         }
 
         command.Parameters.AddWithValue( "$search_home", home );
-        command.Parameters.AddWithValue( "$search_home_prefix", Path.EndsInDirectorySeparator( home ) ? home : home + Path.DirectorySeparatorChar );
+        command.Parameters.AddWithValue( "$search_home_prefix", prefix );
     }
 }

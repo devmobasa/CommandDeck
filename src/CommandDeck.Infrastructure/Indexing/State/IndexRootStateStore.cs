@@ -16,6 +16,7 @@ internal sealed class IndexRootStateStore
 
     private readonly string _path;
     private readonly object _gate = new( );
+    private string? _lastContent;
 
     public IndexRootStateStore( string databasePath ) =>
         _path = PathExpansion.Expand( databasePath ) + ".index-roots";
@@ -31,8 +32,12 @@ internal sealed class IndexRootStateStore
 
             try
             {
-                return File
-                    .ReadLines( _path, Encoding.UTF8 )
+                var text = File.ReadAllText( _path, Encoding.UTF8 );
+                _lastContent = text;
+
+                return text
+                    .Split( '\n', StringSplitOptions.RemoveEmptyEntries )
+                    .Select( static line => line.TrimEnd( '\r' ) )
                     .Select( Deserialize )
                     .Where( static value => value is not null )
                     .Cast<PersistedIndexRootState>( )
@@ -50,6 +55,19 @@ internal sealed class IndexRootStateStore
     {
         lock ( _gate )
         {
+            StringBuilder builder = new( );
+
+            foreach ( var state in states.OrderBy( static value => value.Id, StringComparer.Ordinal ) )
+            {
+                builder.AppendLine( Serialize( state ) );
+            }
+
+            var content = builder.ToString( );
+            if ( string.Equals( content, _lastContent, StringComparison.Ordinal ) && File.Exists( _path ) )
+            {
+                return;
+            }
+
             var directory = Path.GetDirectoryName( _path )!;
             Directory.CreateDirectory( directory );
             var temporary = _path + AtomicFileNames.TemporarySuffix;
@@ -71,11 +89,7 @@ internal sealed class IndexRootStateStore
             {
                 using ( StreamWriter writer = new( stream, Encoding.UTF8, leaveOpen: true ) )
                 {
-                    foreach ( var state in states.OrderBy( static value => value.Id, StringComparer.Ordinal ) )
-                    {
-                        writer.WriteLine( Serialize( state ) );
-                    }
-
+                    writer.Write( content );
                     writer.Flush( );
                     stream.Flush( flushToDisk: true );
                     FileFlushes++;
@@ -85,13 +99,9 @@ internal sealed class IndexRootStateStore
             File.Move( temporary, _path, overwrite: true );
             Replacements++;
 
-            if ( OperatingSystem.IsLinux( ) )
-            {
-                File.SetUnixFileMode( _path, FilePermissions.PrivateFile );
-            }
-
             LinuxDirectoryDurability.FlushParent( _path );
             DirectoryFlushes++;
+            _lastContent = content;
         }
     }
 

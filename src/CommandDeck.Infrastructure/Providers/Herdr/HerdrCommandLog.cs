@@ -6,10 +6,10 @@ namespace CommandDeck;
 /// Leaves evidence of a failed Herdr command: one log line with the command,
 /// how it ended, and the first line of its error output. The command is only
 /// its first two words, so labels, paths, and JSON arguments stay out of the
-/// log. A stopped server or a closed window can fail every search, so the same
-/// failure logs once a minute.
+/// log. Repeated failures log once a minute. A stopped server or closed
+/// window logs once until a command succeeds.
 /// </summary>
-internal sealed class HerdrCommandLog( string eventName, Action<string>? log, TimeProvider time )
+internal sealed class HerdrCommandLog( string source, Action<string>? log, TimeProvider time, Action<string>? notice )
 {
     private const int SignalExitCodeBase = 128;
     private const int LoggedCommandWords = 2;
@@ -19,13 +19,28 @@ internal sealed class HerdrCommandLog( string eventName, Action<string>? log, Ti
     private static readonly TimeSpan RepeatedFailureLogInterval = TimeSpan.FromMinutes( 1 );
 
     private readonly Dictionary<string, DateTimeOffset> _loggedFailures = new( StringComparer.Ordinal );
+    private bool _unavailable;
 
     // error replaces standard error for a CLI that reports failures on stdout.
-    public void Record( IReadOnlyList<string> arguments, ProcessResult result, string? error = null )
+    public void Record( IReadOnlyList<string> arguments, ProcessResult result, string? error = null, string? unavailable = null )
     {
-        if ( DescribeOutcome( result ) is { } outcome )
+        error ??= result.StandardError;
+
+        if ( result.TimedOut )
         {
-            Log( arguments, outcome, error ?? result.StandardError );
+            Log( arguments, "outcome=timeout", error );
+        }
+        else if ( result.AnyOutputLimitExceeded || result.MemoryLimitExceeded )
+        {
+            Log( arguments, "outcome=limit", error );
+        }
+        else if ( result.ExitCode == 0 || unavailable is not null )
+        {
+            RecordAvailability( unavailable );
+        }
+        else
+        {
+            Log( arguments, DescribeExit( result.ExitCode ), error );
         }
     }
 
@@ -36,12 +51,30 @@ internal sealed class HerdrCommandLog( string eventName, Action<string>? log, Ti
             return;
         }
 
-        var line = ($"event={eventName} command=\"{string.Join( ' ', arguments.Take( LoggedCommandWords ) )}" +
+        var line = ($"event={source}.command_failed command=\"{string.Join( ' ', arguments.Take( LoggedCommandWords ) )}" +
             $"\" {outcome} error=\"{FirstLine( error )}\"");
         if ( ShouldLog( line ) )
         {
             log( line );
         }
+    }
+
+    public void RecordSuccess( ) => RecordAvailability( null );
+
+    private void RecordAvailability( string? reason )
+    {
+        // Workspace and tab listings can report the same stop concurrently.
+        lock ( _loggedFailures )
+        {
+            var wasUnavailable = _unavailable;
+            _unavailable = reason is not null;
+            if ( wasUnavailable || !_unavailable )
+            {
+                return;
+            }
+        }
+
+        notice?.Invoke( $"event={source}.unavailable reason={reason}" );
     }
 
     private bool ShouldLog( string line )
@@ -57,7 +90,7 @@ internal sealed class HerdrCommandLog( string eventName, Action<string>? log, Ti
 
             if ( _loggedFailures.Count >= MaximumTrackedFailures )
             {
-                _loggedFailures.Clear( );
+                EvictTrackedFailures( now );
             }
 
             _loggedFailures[line] = now;
@@ -66,24 +99,46 @@ internal sealed class HerdrCommandLog( string eventName, Action<string>? log, Ti
         }
     }
 
-    private static string? DescribeOutcome( ProcessResult result )
+    private void EvictTrackedFailures( DateTimeOffset now )
     {
-        if ( result.TimedOut )
+        List<string>? expired = null;
+        string? oldestKey = null;
+        var oldestTime = DateTimeOffset.MaxValue;
+
+        foreach ( var entry in _loggedFailures )
         {
-            return "outcome=timeout";
+            if ( now - entry.Value >= RepeatedFailureLogInterval )
+            {
+                (expired ??= []).Add( entry.Key );
+            }
+            else if ( entry.Value < oldestTime )
+            {
+                oldestTime = entry.Value;
+                oldestKey = entry.Key;
+            }
         }
 
-        if ( result.AnyOutputLimitExceeded || result.MemoryLimitExceeded )
+        if ( expired is not null )
         {
-            return "outcome=limit";
+            foreach ( var key in expired )
+            {
+                _loggedFailures.Remove( key );
+            }
+        }
+        else if ( oldestKey is not null )
+        {
+            _loggedFailures.Remove( oldestKey );
+        }
+    }
+
+    private static string DescribeExit( int exitCode )
+    {
+        if ( exitCode > SignalExitCodeBase )
+        {
+            return $"outcome=signal exit_code={exitCode} signal={SignalName( exitCode - SignalExitCodeBase )}";
         }
 
-        return result.ExitCode switch
-        {
-            0 => null,
-            > SignalExitCodeBase => $"outcome=signal exit_code={result.ExitCode} signal={SignalName( result.ExitCode - SignalExitCodeBase )}",
-            _ => $"outcome=exit exit_code={result.ExitCode}"
-        };
+        return $"outcome=exit exit_code={exitCode}";
     }
 
     private static string SignalName( int signal ) => signal switch

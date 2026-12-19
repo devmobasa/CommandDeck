@@ -63,17 +63,51 @@ public sealed partial class HerdrClient
     private readonly Func<bool> _available;
     private readonly Func<string, string?> _environment;
     private readonly HerdrCommandLog _failures;
+    private long _changeGeneration;
 
     public HerdrClient( BoundedProcessRunner? runner = null, Func<bool>? available = null, Func<string, string?>? environment = null,
-        Action<string>? log = null, TimeProvider? time = null )
+        Action<string>? log = null, TimeProvider? time = null, Action<string>? notice = null )
     {
-        _failures = new( "herdr.command_failed", log, time ?? TimeProvider.System );
+        var clock = time ?? TimeProvider.System;
+        _failures = new( "herdr", log, clock, notice );
         _run = runner ?? DefaultRunAsync;
-        _available = available ?? (static ( ) => ProcessRunner.ExistsOnPath( Executable ));
+        _available = available ?? CreateCachedAvailabilityProbe( clock );
         _environment = environment ?? Environment.GetEnvironmentVariable;
     }
 
     public bool IsInstalled => _available( );
+    internal long ChangeGeneration => Interlocked.Read( ref _changeGeneration );
+
+    internal void MarkChanged( ) => Interlocked.Increment( ref _changeGeneration );
+
+    private static Func<bool> CreateCachedAvailabilityProbe( TimeProvider clock )
+    {
+        var gate = new Lock( );
+        var cached = false;
+        var checkedAt = DateTimeOffset.MinValue;
+        var lifetime = TimeSpan.FromSeconds( 5 );
+
+        return ( ) =>
+        {
+            var now = clock.GetUtcNow( );
+            lock ( gate )
+            {
+                if ( now - checkedAt < lifetime )
+                {
+                    return cached;
+                }
+            }
+
+            var installed = ProcessRunner.ExistsOnPath( Executable );
+            lock ( gate )
+            {
+                cached = installed;
+                checkedAt = now;
+            }
+
+            return installed;
+        };
+    }
 
     public static bool IsValidIdentifier( string? value ) =>
         !string.IsNullOrEmpty( value ) && value.Length <= MaximumIdentifierCharacters && !value.Any( char.IsControl );
@@ -129,7 +163,13 @@ public sealed partial class HerdrClient
             return Status( HerdrAvailability.Failed, failure );
         }
 
-        return ParseStatus( result.StandardOutput );
+        var status = ParseStatus( result.StandardOutput );
+        if ( status.Availability is HerdrAvailability.Available or HerdrAvailability.Incompatible )
+        {
+            _failures.RecordSuccess( );
+        }
+
+        return status;
     }
 
     public async ValueTask<HerdrInventory?> ListAsync( CancellationToken cancellationToken )
@@ -205,10 +245,12 @@ public sealed partial class HerdrClient
             return Failure( DescribeFocusError( result.StandardError, targetKind ) );
         }
 
+        MarkChanged( );
+
         return VerifyFocusAcknowledgement( result.StandardOutput, targetKind, targetId );
     }
 
-    private async ValueTask<ProcessResult> RunAsync( IReadOnlyList<string> arguments, TimeSpan timeout, int standardOutputBytes, int standardErrorBytes,
+    private async ValueTask<ProcessResult> RunAsync( string[] arguments, TimeSpan timeout, int standardOutputBytes, int standardErrorBytes,
         CancellationToken cancellationToken )
     {
         string[] argv = [SessionOption, DefaultCommand, .. arguments];
@@ -218,13 +260,18 @@ public sealed partial class HerdrClient
         {
             var result = await _run( Executable, argv, timeout, limits, cancellationToken )
                 .ConfigureAwait( false );
-            RecordFailure( arguments, result );
+
+            // A successful status probe can report a stopped server. Only its parsed reply proves recovery.
+            if ( arguments is not [StatusCommand, ..] || result.ExitCode != 0 || result.TimedOut || HasExceededLimits( result ) )
+            {
+                _failures.Record( arguments, result, unavailable: IsServerStopped( result ) ? ServerNotRunning : null );
+            }
 
             return result;
         }
         catch ( Exception exception ) when ( exception is IOException or InvalidOperationException )
         {
-            Log( arguments, "outcome=start_failed", exception.Message );
+            _failures.Log( arguments, "outcome=start_failed", exception.Message );
 
             throw;
         }

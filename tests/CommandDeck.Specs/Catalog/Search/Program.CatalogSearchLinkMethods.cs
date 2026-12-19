@@ -73,6 +73,13 @@ public static partial class Program
             await catalog.InitializeAsync( CancellationToken.None );
             await catalog.ReplaceAllAsync( Items( ), null, CancellationToken.None );
 
+            var names = await catalog.GetIndexedFileStatesAsync( "/spec/dir/", true, default );
+            var states = await catalog.GetIndexedFileStatesAsync( "/spec/dir", false, default );
+            True( names.Keys.ToHashSet( StringComparer.Ordinal ).SetEquals( removed[..^1] ) );
+            True( names.Values.All( static state => state is null ) );
+            True( states.Keys.ToHashSet( StringComparer.Ordinal ).SetEquals( names.Keys ) );
+            True( states.All( static pair => pair.Value?.Path == pair.Key ) );
+
             await catalog.ApplyPathChangesAsync(
                 [new IndexedPathChange { Path = "/spec/dir", RemoveDescendants = true }, new IndexedPathChange { Path = "/spec/exact" }],
                 CancellationToken.None );

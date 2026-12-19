@@ -21,6 +21,7 @@ commanddeck.db-wal
 
 # Local validation output and credentials do not belong in source control.
 /build/
+/private/
 .env
 .env.*
 !.env.example

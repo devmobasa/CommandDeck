@@ -80,6 +80,18 @@ internal static class BuiltInExclusionCatalog
         Folder( Ids.AspireCache, Categories.Caches, ExclusionBase.Home, ".aspire/cache", "Aspire CLI cache" ),
         Folder( Ids.AspireLogs, Categories.Caches, ExclusionBase.Home, ".aspire/logs", "Aspire CLI logs" ),
         Folder( Ids.AspireDashboard, Categories.Caches, ExclusionBase.Home, ".aspire/dashboard", "Aspire dashboard runs" ),
+        // Each start writes a new dated folder of logs.
+        Folder( Ids.VscodeLogs, Categories.Caches, ExclusionBase.ConfigHome, "Code/logs", "VS Code logs" ) with
+        {
+            Also =
+            [
+                ExclusionLocation.Under( ExclusionBase.ConfigHome, "Code - OSS/logs" ),
+                ExclusionLocation.Under( ExclusionBase.ConfigHome, "VSCodium/logs" ),
+                ExclusionLocation.Under( ExclusionBase.ConfigHome, "Code - Insiders/logs" ),
+                ExclusionLocation.Under( ExclusionBase.ConfigHome, "Cursor/logs" ),
+                Home( ".var/app/com.visualstudio.code/config/Code/logs" )
+            ]
+        },
         Folder( Ids.MiseDownloads, Categories.Caches, ExclusionBase.DataHome, "mise/downloads", "mise downloads" ),
         Folder( Ids.GhcupCache, Categories.Caches, ExclusionBase.Home, ".ghcup/cache", "GHCup downloads" ),
         Folder( Ids.SteamCaches, Categories.Caches, ExclusionBase.DataHome, "Steam/appcache", "Steam caches" ) with
@@ -91,6 +103,11 @@ internal static class BuiltInExclusionCatalog
                 ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/config/htmlcache" ),
                 ExclusionLocation.Under( ExclusionBase.DataHome, "Steam/logs" )
             ]
+        },
+        // ~/.nv also holds the user's own driver profiles.
+        Folder( Ids.NvidiaCaches, Categories.Caches, ExclusionBase.Home, ".nv/ComputeCache", "NVIDIA GPU shader caches" ) with
+        {
+            Also = [Variable( Variables.CudaCachePath ), Home( ".nv/GLCache" )]
         }
     ];
 

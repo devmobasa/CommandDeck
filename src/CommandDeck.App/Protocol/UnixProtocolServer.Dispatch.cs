@@ -246,21 +246,26 @@ public sealed partial class UnixProtocolServer
                 .SearchWithOutcomeAsync( searchRequest, cancellationToken )
                 .ConfigureAwait( false );
 
+            List<ProtocolMessage> frames = new( search.Results.Count + 1 );
             foreach ( var result in search.Results )
             {
-                await writer
-                    .WriteAsync( new ProtocolMessage { RequestId = context.RequestId, Type = ProtocolMessageTypes.Result, Result = result } )
-                    .ConfigureAwait( false );
+                frames.Add( new ProtocolMessage { RequestId = context.RequestId, Type = ProtocolMessageTypes.Result, Result = result } );
             }
 
             SearchLogging.LogSearchCompletion( searchRequest, context.RequestId, started, search.Results.Count, SearchLogging.CompletedStatus );
 
+            frames.Add( new ProtocolMessage
+            {
+                RequestId = context.RequestId,
+                Type = ProtocolMessageTypes.Done,
+                SearchCompletion = new SearchCompletion( search.IsComplete, search.IncompleteProviderCount )
+                {
+                    ContainsPrivateQuery = !searchRequest.IsPrivacyClassified || searchRequest.ContainsPrivateQuery
+                }
+            } );
+
             await writer
-                .DoneAsync( context.RequestId,
-                    new SearchCompletion( search.IsComplete, search.IncompleteProviderCount )
-                    {
-                        ContainsPrivateQuery = !searchRequest.IsPrivacyClassified || searchRequest.ContainsPrivateQuery
-                    } )
+                .WriteBatchAsync( frames, CancellationToken.None )
                 .ConfigureAwait( false );
         }
         catch ( OperationCanceledException ) when ( cancellationToken.IsCancellationRequested )

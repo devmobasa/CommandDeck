@@ -101,6 +101,7 @@ SettingsPanelState {
   readonly property bool settingsTabFence: true
   Connections {
     target: root.Window.window
+    enabled: root.visible
     function onActiveFocusItemChanged() {
       Qt.callLater(function() {
         const window = root.Window.window

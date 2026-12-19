@@ -74,11 +74,14 @@ internal sealed class HyprlandWindowCommands( ExternalProcessRunner run )
         var rect = HyprlandWindowGeometry.Place( placement, area, window.Width, window.Height );
         List<string> steps = [];
 
-        if ( window.Fullscreen != 0 )
+        if ( (window.Fullscreen & 2) != 0 )
         {
-            var mode = (window.Fullscreen & 2) != 0 ? "fullscreen" : "maximized";
+            steps.Add( $"hl.dsp.window.fullscreen({{ mode = \"fullscreen\", action = \"unset\", window = {target} }})" );
+        }
 
-            steps.Add( $"hl.dsp.window.fullscreen({{ mode = \"{mode}\", action = \"unset\", window = {target} }})" );
+        if ( (window.Fullscreen & 1) != 0 )
+        {
+            steps.Add( $"hl.dsp.window.fullscreen({{ mode = \"maximized\", action = \"unset\", window = {target} }})" );
         }
 
         if ( !window.Floating )

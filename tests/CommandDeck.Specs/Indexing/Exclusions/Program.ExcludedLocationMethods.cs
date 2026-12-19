@@ -6,7 +6,7 @@ public static partial class Program
     [
         EnvironmentVariableNames.Home, "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", EnvironmentVariableNames.CodexHome,
         EnvironmentVariableNames.ClaudeConfigDirectory, EnvironmentVariableNames.CargoHome, EnvironmentVariableNames.GoPath,
-        EnvironmentVariableNames.GoModuleCache, EnvironmentVariableNames.CondaPackageDirectories
+        EnvironmentVariableNames.GoModuleCache, EnvironmentVariableNames.CondaPackageDirectories, EnvironmentVariableNames.CudaCachePath
     ];
 
     private static async Task RunExcludedLocationRegistrationsAsync( )
@@ -87,6 +87,10 @@ public static partial class Program
             Environment.SetEnvironmentVariable( EnvironmentVariableNames.GoPath, "/a/go:relative/go:/b/go" );
             Environment.SetEnvironmentVariable( EnvironmentVariableNames.CondaPackageDirectories, "/x/pkgs,/y/pkgs" );
             Environment.SetEnvironmentVariable( EnvironmentVariableNames.CargoHome, home );
+            Environment.SetEnvironmentVariable( "CUDA_CACHE_PATH", "/srv/cuda" );
+
+            var nvidia = BuiltInExclusions.ResolveAll( BuiltInExclusions.Find( BuiltInExclusionIds.NvidiaCaches )!, home );
+            True( nvidia.Contains( "/srv/cuda" ) );
 
             var go = BuiltInExclusions.ResolveAll( BuiltInExclusions.Find( BuiltInExclusionIds.GoModules )!, home );
             Equal( "/home/spec/go/pkg/mod|/srv/gomod|/a/go/pkg/mod|/b/go/pkg/mod", string.Join( '|', go ) );

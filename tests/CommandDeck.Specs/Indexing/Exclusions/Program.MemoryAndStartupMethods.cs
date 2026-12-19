@@ -119,6 +119,18 @@ public static partial class Program
 
         Equal( Base( "XDG_STATE_HOME", "/home/someone/.local/state" ), Resolve( BuiltInExclusionIds.StateHome ) );
         Equal( "/home/someone/.npm/_logs", Resolve( BuiltInExclusionIds.NpmLogs ) );
+        Equal( "/home/someone/.nv/ComputeCache", Resolve( BuiltInExclusionIds.NvidiaCaches ) );
+        True( BuiltInExclusions.ResolveAll( BuiltInExclusions.Find( BuiltInExclusionIds.NvidiaCaches )!, home ).Contains( "/home/someone/.nv/GLCache" ) );
+
+        var config = Base( "XDG_CONFIG_HOME", "/home/someone/.config" );
+        Equal( config + "/Code/logs", Resolve( BuiltInExclusionIds.VscodeLogs ) );
+        var logs = BuiltInExclusions.ResolveAll( BuiltInExclusions.Find( BuiltInExclusionIds.VscodeLogs )!, home );
+        True( logs.Contains( config + "/Code - OSS/logs" ) );
+        True( logs.Contains( config + "/VSCodium/logs" ) );
+        True( logs.Contains( config + "/Code - Insiders/logs" ) );
+        True( logs.Contains( config + "/Cursor/logs" ) );
+        True( logs.Contains( "/home/someone/.var/app/com.visualstudio.code/config/Code/logs" ) );
+
         Equal( "/home/someone/.gemini", Resolve( BuiltInExclusionIds.GeminiData ) );
         var data = Base( "XDG_DATA_HOME", "/home/someone/.local/share" );
         Equal( data + "/superwhisper/recordings", Resolve( BuiltInExclusionIds.SuperwhisperRecordings ) );
@@ -127,7 +139,7 @@ public static partial class Program
             .Contains( data + "/Steam/config/htmlcache" ) );
 
         foreach ( var id in new[] { BuiltInExclusionIds.StateHome, BuiltInExclusionIds.NpmLogs, BuiltInExclusionIds.GeminiData,
-                     BuiltInExclusionIds.SuperwhisperRecordings } )
+                     BuiltInExclusionIds.SuperwhisperRecordings, BuiltInExclusionIds.NvidiaCaches, BuiltInExclusionIds.VscodeLogs } )
         {
             True( BuiltInExclusions.Find( id )!.EnabledByDefault );
         }

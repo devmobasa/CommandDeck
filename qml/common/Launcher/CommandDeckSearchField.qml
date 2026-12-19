@@ -13,12 +13,13 @@ Rectangle {
   required property var theme
   required property SearchNavigationController controller
   property bool focusRequestsEnabled: true
+  property bool suppressingSyncEdit: false
 
   Connections {
     target: root.controller
     function onFocusRevisionChanged() {
       if (!root.surfaceVisible || !root.focusRequestsEnabled) return
-      root.setInputText(root.controller.queryText)
+      root.syncInputText(root.controller.queryText)
       Qt.callLater(function() {
         if (root.surfaceVisible && root.focusRequestsEnabled) searchInput.forceActiveFocus()
       })
@@ -122,6 +123,15 @@ Rectangle {
   function setInputText(value) {
     searchInput.text = value || ""
     searchInput.cursorPosition = searchInput.length
+  }
+
+  function syncInputText(value) {
+    root.suppressingSyncEdit = true
+    try {
+      root.setInputText(value)
+    } finally {
+      root.suppressingSyncEdit = false
+    }
   }
   // Result selection skips section headers.
   readonly property var resultKeys: ({
@@ -287,6 +297,7 @@ Rectangle {
           cursorPosition = length
           return
         }
+        if (root.suppressingSyncEdit) return
         if (root.surfaceVisible && root.controller.queryText !== text) {
           root.controller.queryText = text
         }

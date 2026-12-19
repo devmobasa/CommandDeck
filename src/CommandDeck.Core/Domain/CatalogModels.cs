@@ -83,6 +83,8 @@ public sealed class CatalogMaintenanceResult
     public required string Operation { get; init; }
     public bool Succeeded { get; init; }
     public long AffectedItemCount { get; init; }
+    public long? SqliteIntegrityMilliseconds { get; init; }
+    public long? ProjectionConsistencyMilliseconds { get; init; }
     public long DatabaseBytesBefore { get; init; }
     public long DatabaseBytesAfter { get; init; }
     public bool RebuildRequired { get; init; }

@@ -74,6 +74,9 @@ public sealed partial class SqliteCatalog
             throw new InvalidDataException( "The extension registry exceeds its limit." );
         }
 
+        await InitializeAsync( cancellationToken )
+            .ConfigureAwait( false );
+
         await using var connection = await OpenAsync( cancellationToken )
             .ConfigureAwait( false );
 
@@ -88,46 +91,53 @@ public sealed partial class SqliteCatalog
                 .ConfigureAwait( false );
         }
 
-        await using var transaction = connection.BeginTransaction( deferred: false );
-        await using var revision = connection.CreateCommand( );
-        revision.Transaction = transaction;
-        revision.CommandText = "SELECT revision FROM extension_registry WHERE id = 1;";
-
-        var stored = ( long? ) await revision
-                         .ExecuteScalarAsync( cancellationToken )
-                         .ConfigureAwait( false ) ??
-                     0;
-
-        if ( stored != expectedRevision )
+        try
         {
-            throw new InvalidOperationException( "The extension registry changed. Refresh and try again." );
+            await using var transaction = connection.BeginTransaction( deferred: false );
+            await using var revision = connection.CreateCommand( );
+            revision.Transaction = transaction;
+            revision.CommandText = "SELECT revision FROM extension_registry WHERE id = 1;";
+
+            var stored = ( long? ) await revision
+                             .ExecuteScalarAsync( cancellationToken )
+                             .ConfigureAwait( false ) ??
+                         0;
+
+            if ( stored != expectedRevision )
+            {
+                throw new InvalidOperationException( "The extension registry changed. Refresh and try again." );
+            }
+
+            await using var save = connection.CreateCommand( );
+            save.Transaction = transaction;
+
+            save.CommandText = """
+                               INSERT INTO extension_registry(id, revision, document_json) VALUES(1, $revision, $document)
+                               ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, document_json = excluded.document_json;
+                               DELETE FROM extension_commands;
+                               """;
+
+            save.Parameters.AddWithValue( "$revision", document.Revision );
+            save.Parameters.AddWithValue( "$document", json );
+
+            await save
+                .ExecuteNonQueryAsync( cancellationToken )
+                .ConfigureAwait( false );
+
+            await ApplyExtensionStorageChangesAsync( connection, transaction, eraseStorageKey, migratedStorage, cancellationToken )
+                .ConfigureAwait( false );
+
+            await ReplaceExtensionCommandsAsync( connection, transaction, snapshot, cancellationToken )
+                .ConfigureAwait( false );
+
+            await transaction
+                .CommitAsync( cancellationToken )
+                .ConfigureAwait( false );
         }
-
-        await using var save = connection.CreateCommand( );
-        save.Transaction = transaction;
-
-        save.CommandText = """
-                           INSERT INTO extension_registry(id, revision, document_json) VALUES(1, $revision, $document)
-                           ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, document_json = excluded.document_json;
-                           DELETE FROM extension_commands;
-                           """;
-
-        save.Parameters.AddWithValue( "$revision", document.Revision );
-        save.Parameters.AddWithValue( "$document", json );
-
-        await save
-            .ExecuteNonQueryAsync( cancellationToken )
-            .ConfigureAwait( false );
-
-        await ApplyExtensionStorageChangesAsync( connection, transaction, eraseStorageKey, migratedStorage, cancellationToken )
-            .ConfigureAwait( false );
-
-        await ReplaceExtensionCommandsAsync( connection, transaction, snapshot, cancellationToken )
-            .ConfigureAwait( false );
-
-        await transaction
-            .CommitAsync( cancellationToken )
-            .ConfigureAwait( false );
+        finally
+        {
+            RestoreNormalSynchronous( connection );
+        }
     }
 
     private static async ValueTask ApplyExtensionStorageChangesAsync( SqliteConnection connection, SqliteTransaction transaction, string? eraseStorageKey,

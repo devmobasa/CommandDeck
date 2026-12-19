@@ -9,7 +9,12 @@ namespace CommandDeck;
 /// rows, and a CLI is on PATH. Matching and ranking are local; Herdr only
 /// supplies the inventory and, on activation, the focus switch.
 /// </summary>
-public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? app = null ) : ICommandProvider
+public sealed partial class HerdrProvider(
+    HerdrClient client,
+    HerdrAppClient? app = null,
+    TimeSpan? cacheLifetime = null,
+    TimeSpan? unavailableBackoff = null,
+    TimeProvider? time = null ) : ICommandProvider
 {
     private const string NameInput = "Name";
     private const string BrowseTabsActionId = "browse-tabs";
@@ -90,8 +95,20 @@ public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? a
         }
 
         // An early answer ends the wait only if it already shows rows for this query.
-        var inventory = await ListAsync( request,
-                partial => ShowsRows( partial, query, includeSpaces, includeTabs, request.HerdrWorkspaceId ), cancellationToken )
+        HerdrInventory? cachedProjectionInventory = null;
+        RowContext cachedProjectionContext = default;
+        List<SearchResult>? cachedProjectionResults = null;
+
+        var inventory = await ListAsync( request, partial =>
+            {
+                var partialContext = ContextFor( partial, request.HerdrWorkspaceId );
+                var partialResults = Project( partial, query, includeSpaces, includeTabs, request.HerdrWorkspaceId, partialContext );
+                cachedProjectionInventory = partial;
+                cachedProjectionContext = partialContext;
+                cachedProjectionResults = partialResults;
+
+                return partialResults.Count > 0 || CreateTabOffer( partial, query, request.HerdrWorkspaceId, partialContext ) is not null;
+            }, cancellationToken )
             .ConfigureAwait( false );
 
         cancellationToken.ThrowIfCancellationRequested( );
@@ -101,21 +118,12 @@ public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? a
             return [];
         }
 
-        var context = ContextFor( inventory, request.HerdrWorkspaceId );
-        var results = Project( inventory, query, includeSpaces, includeTabs, request.HerdrWorkspaceId, context );
+        var reuse = ReferenceEquals( inventory, cachedProjectionInventory ) && cachedProjectionResults is not null;
+        var context = reuse ? cachedProjectionContext : ContextFor( inventory, request.HerdrWorkspaceId );
+        var results = reuse ? cachedProjectionResults! : Project( inventory, query, includeSpaces, includeTabs, request.HerdrWorkspaceId, context );
         var ordered = OrderSearchResults( request, results );
 
         return CreateTabOffer( inventory, query, request.HerdrWorkspaceId, context ) is { } offer ? [.. ordered, offer] : ordered;
-    }
-
-    // The same projection, context included, as the rows returned: a prefix can
-    // decide whether an excluded clause removes a row.
-    private bool ShowsRows( HerdrInventory partial, ParsedQuery query, bool includeSpaces, bool includeTabs, string? scope )
-    {
-        var context = ContextFor( partial, scope );
-
-        return Project( partial, query, includeSpaces, includeTabs, scope, context ).Count > 0 ||
-               CreateTabOffer( partial, query, scope, context ) is not null;
     }
 
     private static (bool Spaces, bool Tabs) IncludedKinds( ParsedQuery query )
@@ -155,7 +163,7 @@ public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? a
             clauses = [new QueryClause { Text = query.Text }];
         }
 
-        var labels = IndexWorkspaces( inventory );
+        var workspacesByScope = IndexWorkspaces( inventory );
         List<Candidate> candidates = [];
 
         if ( includeSpaces )
@@ -179,9 +187,8 @@ public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? a
                     continue;
                 }
 
-                var parentLabel = labels.GetValueOrDefault( HerdrScopes.Of( tab.App, tab.WorkspaceId ) );
-                var parent = inventory.Workspaces.FirstOrDefault( workspace => workspace.App == tab.App && workspace.Id == tab.WorkspaceId );
-                var result = MatchClauses( TabResult( tab, parentLabel, 0, context, parent ), clauses, tab.Focused );
+                var parent = workspacesByScope.GetValueOrDefault( HerdrScopes.Of( tab.App, tab.WorkspaceId ) );
+                var result = MatchClauses( TabResult( tab, parent?.Label, 0, context, parent ), clauses, tab.Focused );
                 if ( MatchesTabAttention( query, result ) )
                 {
                     candidates.Add( CreateTabCandidate( tab, parent, result ) );
@@ -305,12 +312,16 @@ public sealed partial class HerdrProvider( HerdrClient client, HerdrAppClient? a
         return clauses.Count == 0 && !browse;
     }
 
-    private static Dictionary<string, string> IndexWorkspaces( HerdrInventory inventory )
+    private static Dictionary<string, HerdrWorkspace> IndexWorkspaces( HerdrInventory inventory )
     {
-        return inventory
-            .Workspaces.GroupBy( static workspace => HerdrScopes.Of( workspace.App, workspace.Id ), StringComparer.Ordinal )
-            .ToDictionary( static group => group.Key, static group => group.First( )
-                .Label, StringComparer.Ordinal );
+        Dictionary<string, HerdrWorkspace> workspaces = new( inventory.Workspaces.Count, StringComparer.Ordinal );
+
+        foreach ( var workspace in inventory.Workspaces )
+        {
+            workspaces.TryAdd( HerdrScopes.Of( workspace.App, workspace.Id ), workspace );
+        }
+
+        return workspaces;
     }
 
     private static Candidate CreateWorkspaceCandidate( HerdrWorkspace workspace, SearchResult result )

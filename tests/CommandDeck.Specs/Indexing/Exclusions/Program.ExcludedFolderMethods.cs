@@ -15,6 +15,7 @@ public static partial class Program
         await RunAsync( "excluding a folder above a root takes a full scan", ExcludingAFolderAboveARootTakesAFullScanAsync );
         await RunAsync( "a failed excluded folder change records a full scan request", FailedExcludedFolderChangeRecordsTheFullScanAsync );
         await RunAsync( "built-in folders added by an upgrade rescan alone at the next start", AddedBuiltInFoldersRescanAloneAtStartupAsync );
+        await RunAsync( "NVIDIA and VS Code built-in exclusions upgrade without a full scan", NvidiaAndVscodeUpgradeAsync );
         Run( "a saved policy with other changes beside added built-ins still reconciles", SavedPolicyWithOtherChangesStillReconciles );
         await RunAsync( "excluded folder changes reject files, indexed folders, duplicates and unknown ids", ExcludedFolderValidationAsync );
         await RunAsync( "an import without exclusion lists keeps them and empty lists clear them", ExcludedFolderImportCompatibilityAsync );

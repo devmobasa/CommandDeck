@@ -37,13 +37,23 @@ public sealed class OmarchyThemeProvider( OmarchyThemePaths? paths = null ) : IC
 
         cancellationToken.ThrowIfCancellationRequested( );
 
-        if ( ShouldSkipSearch( query, request ) || !OmarchyThemeCatalog.IsAvailable( _paths ) )
+        if ( ShouldSkipSearch( query, request ) )
         {
             return ValueTask.FromResult<IReadOnlyList<SearchResult>>( [] );
         }
 
         var text = query.Text.Trim( );
         var listing = query.IncludedFilters.Any( static filter => filter.SourceId == SourceIds.Themes );
+        if ( !listing && text.Length < MinimumQueryCharacters )
+        {
+            return ValueTask.FromResult<IReadOnlyList<SearchResult>>( [] );
+        }
+
+        if ( !OmarchyThemeCatalog.IsAvailable( _paths ) )
+        {
+            return ValueTask.FromResult<IReadOnlyList<SearchResult>>( [] );
+        }
+
         IReadOnlyList<SearchResult> results = listing
             ? List( text, Math.Clamp( request.Limit, 1, MaximumResults ), cancellationToken )
             : Browse( text );

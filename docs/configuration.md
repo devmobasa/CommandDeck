@@ -844,21 +844,34 @@ full rebuild. A root that was missing at start is watched again after it exists
 and is resumed or reindexed.
 
 With `indexDesktopApplications` on, the same owner watches the XDG applications
-directories and replaces the application rows after any change there, after the
-same debounce. It rescans them once at start as well. Modification times are
+directories and replaces the application rows after one second without changes,
+or after five seconds of continuous changes. It also scans once at startup.
+Matching catalog and search rows skip replacement. Modification times are
 not compared, so packages that keep old file times are found. A directory
 created or replaced after start is watched after a restart.
 
 Scheduled maintenance is enabled by default every 360 minutes. The interval is
 validated from 1 minute through 7 days. Each run removes catalog rows for files
-that no longer exist and checks SQLite/FTS integrity. When the search index
+that no longer exist. The first regular run checks SQLite storage and search
+index consistency. Subsequent regular runs repeat both checks once at least
+24 hours have passed since the last successful scheduled check. Longer
+maintenance intervals also increase the time between checks. Manual checks
+with `commanddeck catalog integrity` leave the schedule unchanged. Both
+checks share a temporary 64 MiB SQLite page cache. When the search index
 has changed, the scheduler requests a bounded FTS merge and planner updates.
 Active searches, queued indexing work or system pressure defer this step.
 Up to three retries after 15, 30 and 45 seconds leave the regular schedule
 intact. Quiet retries skip cleanup and integrity checks. Full optimization
 and vacuum remain available through manual optimization. Runtime status
 includes the last run duration, optimization time, deferral reason and next
-eligible time. Restart keeps the regular schedule and clears short retries.
+eligible time. In `commanddeck index status --json`, `indexing.maintenance` reports
+`cleanupMilliseconds`, `integrityMilliseconds` and `optimizationMilliseconds` for
+the last completed run in this process. When integrity runs, the total includes
+`sqliteIntegrityMilliseconds` and `projectionConsistencyMilliseconds`. Runs
+that skip integrity omit all three integrity durations. The timestamp
+`lastIntegrityCompletedAt` survives restarts. Retries also omit cleanup.
+Optimization time includes the decision to defer or skip a merge.
+Restart keeps the regular schedule and clears short retries.
 The `index status`, `index pause`, and `index resume` commands use the running
 daemon's index state. Without a daemon they use a local runtime. An explicit
 `--config` keeps commands local unless `--socket` selects a daemon. A runtime

@@ -255,6 +255,8 @@ Rectangle {
           width: 40; height: 40
           sourceSize: Qt.size(40, 40)
           fillMode: Image.PreserveAspectFit
+          asynchronous: true
+          cache: false
           source: (row.itemData.imageSource || "").startsWith(Protocol.PngFormat.PngDataUrlPrefix) ? row.itemData.imageSource : ""
           visible: source.toString().length > 0
           Accessible.ignored: true

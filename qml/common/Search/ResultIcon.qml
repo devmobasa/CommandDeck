@@ -63,6 +63,10 @@ Rectangle {
   }
 
   function resolve(iconName, kind) {
+    if (kind === Protocol.ResultKinds.Emoji) {
+      return ""
+    }
+
     const names = root.candidates(iconName, kind)
 
     for (let index = 0; index < names.length; index++) {

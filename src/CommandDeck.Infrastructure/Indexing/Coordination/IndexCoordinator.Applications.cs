@@ -10,7 +10,10 @@ public sealed partial class IndexCoordinator
 {
     private readonly List<FileSystemWatcher> _applicationWatchers = [];
     private bool _applicationWatchingStarted;
-    private bool _applicationsChanged;
+    private const int ApplicationQuietMilliseconds = 1000;
+    private const int ApplicationMaximumDelayMilliseconds = 5000;
+    private long? _firstApplicationChange;
+    private long _lastApplicationChange;
     private Task? _applicationRefresh;
 
     // Specs await this to observe a pending application refresh.
@@ -52,14 +55,7 @@ public sealed partial class IndexCoordinator
         {
             try
             {
-                FileSystemWatcher watcher = CreateApplicationWatcher( directory );
-                watcher.Created += ( _, _ ) => RequestApplicationRefresh( );
-                watcher.Changed += ( _, _ ) => RequestApplicationRefresh( );
-                watcher.Deleted += ( _, _ ) => RequestApplicationRefresh( );
-                watcher.Renamed += ( _, _ ) => RequestApplicationRefresh( );
-                watcher.Error += ( _, _ ) => RequestApplicationRefresh( );
-                watcher.EnableRaisingEvents = true;
-                watchers.Add( watcher );
+                watchers.Add( CreateSubscribedApplicationWatcher( directory ) );
             }
             catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or ArgumentException )
             {
@@ -94,7 +90,8 @@ public sealed partial class IndexCoordinator
     {
         lock ( _startLock )
         {
-            _applicationsChanged = true;
+            _lastApplicationChange = Environment.TickCount64;
+            _firstApplicationChange ??= _lastApplicationChange;
 
             if ( CannotQueueApplicationRefresh( ) )
             {
@@ -109,26 +106,32 @@ public sealed partial class IndexCoordinator
     // arrived during the last pass.
     private async Task RefreshApplicationsAsync( CancellationToken cancellationToken )
     {
-        var debounce = TimeSpan.FromMilliseconds( _options.Indexing.IncrementalDebounceMilliseconds );
-
         try
         {
             while ( true )
             {
-                await Task
-                    .Delay( debounce, cancellationToken )
-                    .ConfigureAwait( false );
-
+                long delay;
                 lock ( _startLock )
                 {
-                    if ( !_applicationsChanged )
+                    if ( _firstApplicationChange is not { } first )
                     {
                         _applicationRefresh = null;
 
                         return;
                     }
 
-                    _applicationsChanged = false;
+                    delay = ApplicationRefreshDelay( first, _lastApplicationChange, Environment.TickCount64 );
+                    if ( delay <= 0 )
+                    {
+                        _firstApplicationChange = null;
+                    }
+                }
+
+                if ( delay > 0 )
+                {
+                    await Task.Delay( TimeSpan.FromMilliseconds( delay ), cancellationToken ).ConfigureAwait( false );
+
+                    continue;
                 }
 
                 try
@@ -146,6 +149,9 @@ public sealed partial class IndexCoordinator
         {
         }
     }
+
+    internal static long ApplicationRefreshDelay( long first, long last, long now ) =>
+        Math.Min( first + ApplicationMaximumDelayMilliseconds, last + ApplicationQuietMilliseconds ) - now;
 
     // A full scan publishes the applications too. The refresh waits for one that
     // is running and leaves a required one, such as after a purge, to do the work.
@@ -238,12 +244,77 @@ public sealed partial class IndexCoordinator
                    .ConfigureAwait( false );
     }
 
+    private FileSystemWatcher CreateSubscribedApplicationWatcher( string directory )
+    {
+        FileSystemWatcher watcher = CreateApplicationWatcher( directory );
+        watcher.Created += ( _, _ ) => RequestApplicationRefresh( );
+        watcher.Changed += ( _, _ ) => RequestApplicationRefresh( );
+        watcher.Deleted += ( _, _ ) => RequestApplicationRefresh( );
+        watcher.Renamed += ( _, _ ) => RequestApplicationRefresh( );
+        watcher.Error += ( _, _ ) => HandleApplicationWatcherError( watcher, directory );
+        watcher.EnableRaisingEvents = true;
+
+        return watcher;
+    }
+
+    private void HandleApplicationWatcherError( FileSystemWatcher failed, string directory )
+    {
+        RequestApplicationRefresh( );
+        _ = Task.Run( ( ) => ReplaceApplicationWatcher( failed, directory ), CancellationToken.None );
+    }
+
+    private void ReplaceApplicationWatcher( FileSystemWatcher failed, string directory )
+    {
+        FileSystemWatcher? replacement = null;
+
+        if ( !_lifetime.IsCancellationRequested && Directory.Exists( directory ) )
+        {
+            try
+            {
+                replacement = CreateSubscribedApplicationWatcher( directory );
+            }
+            catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or ArgumentException )
+            {
+                ReportDiagnostic( $"event=index.applications.watch_failed error_type={exception.GetType( ).Name}", IndexDiagnosticSeverity.Warning );
+            }
+        }
+
+        var replaced = false;
+
+        lock ( _startLock )
+        {
+            var index = _applicationWatchers.IndexOf( failed );
+
+            if ( index >= 0 && !_lifetime.IsCancellationRequested )
+            {
+                replaced = true;
+                if ( replacement is not null )
+                {
+                    _applicationWatchers[index] = replacement;
+                }
+                else
+                {
+                    _applicationWatchers.RemoveAt( index );
+                }
+            }
+        }
+
+        if ( replaced )
+        {
+            failed.Dispose( );
+        }
+        else
+        {
+            replacement?.Dispose( );
+        }
+    }
+
     private static FileSystemWatcher CreateApplicationWatcher( string directory )
     {
         return new( directory )
         {
             IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Attributes
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
         };
     }
 }

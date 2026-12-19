@@ -308,9 +308,9 @@ public static partial class Program
                 .All( index => applied.ContainsKey( Path.Combine( documents, $"quiet-{index:D2}.txt" ) ) ) ), TimeSpan.FromSeconds( 10 ) ) );
 
             // The window closes by itself once the engine has been quiet.
-            True( await WaitUntilAsync( ( ) => Task.FromResult( File.ReadAllText( database + ".index-window" ).Trim( ) == "closed" ),
-                TimeSpan.FromSeconds( 5 ) ) );
-
+            // Poll under the journal lock. Opening the marker while it closes can block its exclusive writer.
+            True( await WaitUntilAsync( ( ) => Task.FromResult( journal.MillisecondsUntilSettle( 0, 0 ) < 0 ), TimeSpan.FromSeconds( 5 ) ) );
+            Equal( "closed", File.ReadAllText( database + ".index-window" ).Trim( ) );
             True( Volatile.Read( ref syncs ) >= 1 );
             True( markerAtSync is not null && markerAtSync.StartsWith( "open|", StringComparison.Ordinal ) );
 

@@ -211,8 +211,9 @@ public static partial class Program
 
             await engine.StartAsync( CancellationToken.None );
 
-            True( await WaitUntilAsync( ( ) => Task.FromResult( File.ReadAllText( database + ".index-window" ).Trim( ) == "closed" ),
-                TimeSpan.FromSeconds( 5 ) ) );
+            // Poll under the journal lock. Opening the marker while it closes can block its exclusive writer.
+            True( await WaitUntilAsync( ( ) => Task.FromResult( journal.MillisecondsUntilSettle( 0, 0 ) < 0 ), TimeSpan.FromSeconds( 5 ) ) );
+            Equal( "closed", File.ReadAllText( database + ".index-window" ).Trim( ) );
             True( Volatile.Read( ref syncs ) >= 1 );
             Equal( "open|boot-a", markerAtSync );
         }

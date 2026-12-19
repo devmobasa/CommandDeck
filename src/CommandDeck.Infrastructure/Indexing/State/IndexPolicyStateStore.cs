@@ -150,6 +150,7 @@ internal sealed class IndexPolicyStateStore( string databasePath )
                 _savedRevision = policy.InputRevision;
             }
 
+            _lastWriteTimestamp = Environment.TickCount64;
             policy.Inputs.ObserveChanged( changed.Select( static change => change.Current ) );
 
             return true;

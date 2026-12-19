@@ -5,7 +5,7 @@ namespace CommandDeck;
 
 internal sealed class IndexMaintenanceStateStore
 {
-    private const int StateFieldCount = 6;
+    private const int LegacyFieldCount = 6;
 
     private readonly string _path;
     private readonly object _gate = new( );
@@ -25,7 +25,7 @@ internal sealed class IndexMaintenanceStateStore
             try
             {
                 var fields = ReadStateFields( );
-                if ( fields.Length != StateFieldCount )
+                if ( fields.Length != LegacyFieldCount && fields.Length != LegacyFieldCount + 1 )
                 {
                     return new PersistedIndexMaintenanceState( );
                 }
@@ -37,7 +37,8 @@ internal sealed class IndexMaintenanceStateStore
                     NextRunUnixMilliseconds = ParseNullable( fields[2] ),
                     LastError = IndexStateEncoding.Decode( fields[3] ),
                     RemovedStalePathCount = long.Parse( fields[4], NumberStyles.None, CultureInfo.InvariantCulture ),
-                    LastRunSucceeded = fields[5] == "1"
+                    LastRunSucceeded = fields[5] == "1",
+                    LastIntegrityUnixMilliseconds = fields.Length > LegacyFieldCount ? ParseNullable( fields[6] ) : null
                 };
             }
             catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or FormatException )
@@ -67,7 +68,8 @@ internal sealed class IndexMaintenanceStateStore
                 {
                     writer.Write( string.Join( '|', Format( state.LastStartedUnixMilliseconds ), Format( state.LastCompletedUnixMilliseconds ),
                         Format( state.NextRunUnixMilliseconds ), IndexStateEncoding.Encode( state.LastError ),
-                        state.RemovedStalePathCount.ToString( CultureInfo.InvariantCulture ), state.LastRunSucceeded ? "1" : "0" ) );
+                        state.RemovedStalePathCount.ToString( CultureInfo.InvariantCulture ), state.LastRunSucceeded ? "1" : "0",
+                        Format( state.LastIntegrityUnixMilliseconds ) ) );
 
                     writer.Flush( );
                     stream.Flush( flushToDisk: true );
@@ -114,5 +116,6 @@ internal sealed class PersistedIndexMaintenanceState
     public long? NextRunUnixMilliseconds { get; init; }
     public string? LastError { get; init; }
     public long RemovedStalePathCount { get; init; }
+    public long? LastIntegrityUnixMilliseconds { get; init; }
     public bool LastRunSucceeded { get; init; }
 }

@@ -198,6 +198,7 @@ public static partial class Program
         await RunAsync( "replacing applications keeps other rows and refreshes Open With handlers",
             ReplacingApplicationsKeepsOtherRowsAndRefreshesOpenWithAsync );
 
+        Run( "application changes wait for quiet with a bounded delay", ApplicationChangesWaitForQuietWithABound );
         await RunAsync( "an application renamed into place with an old modification time becomes searchable", InstalledApplicationBecomesSearchableAsync );
         await RunAsync( "a removed or masked application leaves search without a restart", RemovedApplicationLeavesSearchAsync );
         await RunAsync( "an application change after a purge waits for the full scan", ApplicationRefreshLeavesAPurgedCatalogToTheFullScanAsync );

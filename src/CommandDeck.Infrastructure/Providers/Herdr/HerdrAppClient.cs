@@ -52,20 +52,52 @@ public sealed partial class HerdrAppClient
     private readonly HerdrCommandLog _failures;
     private readonly Func<int?>? _listener;
     private int _focusInProgress;
+    private long _changeGeneration;
 
     // listener reads which process listens on the app's socket; with the real
     // runner it defaults to asking the kernel, and with another runner to none.
     public HerdrAppClient( BoundedProcessRunner? runner = null, Func<bool>? available = null, Func<string, string?>? environment = null,
-        Action<string>? log = null, TimeProvider? time = null, Func<int?>? listener = null )
+        Action<string>? log = null, TimeProvider? time = null, Func<int?>? listener = null, Action<string>? notice = null )
     {
+        var clock = time ?? TimeProvider.System;
         _listener = listener ?? (runner is null ? HerdrAppWindows.ReadListener : null);
         _run = runner ?? DefaultRunAsync;
-        _available = available ?? (static ( ) => ProcessRunner.ExistsOnPath( Executable ));
+        _available = available ?? CreateCachedAvailabilityProbe( clock );
         _environment = environment ?? Environment.GetEnvironmentVariable;
-        _failures = new( "herdr_app.command_failed", log, time ?? TimeProvider.System );
+        _failures = new( "herdr_app", log, clock, notice );
     }
 
     public bool IsInstalled => _available( );
+    internal long ChangeGeneration => Interlocked.Read( ref _changeGeneration );
+
+    private static Func<bool> CreateCachedAvailabilityProbe( TimeProvider clock )
+    {
+        var gate = new Lock( );
+        var cached = false;
+        var checkedAt = DateTimeOffset.MinValue;
+        var lifetime = TimeSpan.FromSeconds( 5 );
+
+        return ( ) =>
+        {
+            var now = clock.GetUtcNow( );
+            lock ( gate )
+            {
+                if ( now - checkedAt < lifetime )
+                {
+                    return cached;
+                }
+            }
+
+            var installed = ProcessRunner.ExistsOnPath( Executable );
+            lock ( gate )
+            {
+                cached = installed;
+                checkedAt = now;
+            }
+
+            return installed;
+        };
+    }
 
     internal IReadOnlyDictionary<string, string> BuildEnvironment( )
     {
@@ -266,7 +298,15 @@ public sealed partial class HerdrAppClient
         {
             var result = await _run( Executable, arguments, timeout, limits, cancellationToken )
                 .ConfigureAwait( false );
-            _failures.Record( arguments, result, LoggedError( result ) );
+
+            if ( arguments is [DoCommand, ..] )
+            {
+                Interlocked.Increment( ref _changeGeneration );
+            }
+
+            var error = LoggedError( result );
+            var closed = result.ExitCode == NoAnswerExitCode && error.Contains( NoWindowError, StringComparison.Ordinal );
+            _failures.Record( arguments, result, error, unavailable: closed ? "no_window" : null );
 
             return result;
         }

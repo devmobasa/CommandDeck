@@ -233,6 +233,8 @@ Rectangle {
           id: previewImage
           anchors.fill: parent
           fillMode: Image.PreserveAspectFit
+          asynchronous: true
+          sourceSize: Qt.size(1024, 1024)
           smooth: true
           cache: false
           source: root.preview && root.preview.imageSource ? root.preview.imageSource : ""

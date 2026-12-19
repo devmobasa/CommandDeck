@@ -107,10 +107,14 @@ internal sealed partial class InotifyTreeWatcher
         }
 
         Descriptor = descriptor;
-        _rootDirectory = _policy.EnterRoot( _boundary, _options, out var rootExclusion );
+        var rootDirectory = Volatile.Read( ref _policy ).EnterRoot( _boundary, _options, out var rootExclusion );
+        Volatile.Write( ref _rootDirectory, rootDirectory );
 
-        if ( _rootDirectory is null )
+        if ( rootDirectory is null )
         {
+            _system.Close( descriptor );
+            Descriptor = -1;
+
             if ( rootExclusion?.Reason == IndexExclusionReasons.ExcludedFolder )
             {
                 Error = "An excluded folder contains the root, so nothing below it is watched.";
@@ -128,6 +132,8 @@ internal sealed partial class InotifyTreeWatcher
             var watch = _system.AddWatch( Descriptor, _boundary.CanonicalRoot, WatchMask );
             if ( watch < 0 )
             {
+                _system.Close( descriptor );
+                Descriptor = -1;
                 Error = GetRootWatchFailureMessage( watch );
 
                 return false;
@@ -144,10 +150,10 @@ internal sealed partial class InotifyTreeWatcher
     // between directories, so a large tree can be walked in the background.
     public void WatchTree( CancellationToken cancellationToken )
     {
-        if ( _rootDirectory is not null )
+        if ( Volatile.Read( ref _rootDirectory ) is { } rootDirectory )
         {
             InitialTraversalComplete = false;
-            AddTree( _rootDirectory, parent: null, RootPath, _boundary.CanonicalRoot, cancellationToken );
+            AddTree( rootDirectory, parent: null, RootPath, _boundary.CanonicalRoot, cancellationToken );
             cancellationToken.ThrowIfCancellationRequested( );
             InitialTraversalComplete = true;
         }
@@ -179,7 +185,11 @@ internal sealed partial class InotifyTreeWatcher
 
     // An excluded folder change keeps the watches; a refresh of each changed
     // folder's parent then adds or removes the ones below it.
-    internal void ReplacePolicy( IndexExclusionPolicy policy ) => Volatile.Write( ref _policy, policy );
+    internal void ReplacePolicy( IndexExclusionPolicy policy )
+    {
+        Volatile.Write( ref _policy, policy );
+        Volatile.Write( ref _rootDirectory, policy.EnterRoot( _boundary, _options, out _ ) );
+    }
 
     // Adds watches for directories a policy change admitted below a path, and
     // removes those it excluded among the children of each walked directory.

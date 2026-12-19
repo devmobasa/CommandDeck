@@ -61,8 +61,15 @@ public sealed partial class SqliteCatalog
                 }
                 finally
                 {
-                    command.CommandText = "PRAGMA synchronous=NORMAL;";
-                    command.ExecuteNonQuery( );
+                    try
+                    {
+                        command.CommandText = "PRAGMA synchronous=NORMAL;";
+                        command.ExecuteNonQuery( );
+                    }
+                    catch ( SqliteException )
+                    {
+                        SqliteConnection.ClearPool( connection );
+                    }
                 }
             }
 
@@ -93,6 +100,11 @@ public sealed partial class SqliteCatalog
         {
             if ( ongoing.RetryMerge )
             {
+                if ( TryCompletePendingMerge( ) )
+                {
+                    continue;
+                }
+
                 gate.Release( );
                 throw new IOException( "A pending personalization update must finish before changing settings." );
             }
@@ -137,10 +149,25 @@ public sealed partial class SqliteCatalog
     private FileStream OpenHandoffLease( ) =>
         new( _databasePath + ".index-handoff", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None );
 
+    private bool TryCompletePendingMerge( )
+    {
+        try
+        {
+            MergePending( recover: false );
+            RetirePublication( );
+
+            return true;
+        }
+        catch ( Exception error ) when ( error is SqliteException or IOException or UnauthorizedAccessException )
+        {
+            return false;
+        }
+    }
+
     private SqliteConnection OpenPending( PublicationRoute route, CancellationToken token )
     {
         token.ThrowIfCancellationRequested( );
-        route.Lease ??= OpenHandoffLease( );
+        FileStream? ownedLease = route.Lease is null ? OpenHandoffLease( ) : null;
         var path = route.Path;
         if ( !File.Exists( path ) )
         {
@@ -162,7 +189,8 @@ public sealed partial class SqliteCatalog
         {
             connection.Open( );
             using var command = connection.CreateCommand( );
-            command.CommandText = "PRAGMA synchronous=FULL; ATTACH DATABASE $catalog AS published;";
+            command.CommandText = $"PRAGMA busy_timeout={_busyTimeoutMilliseconds}; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; " +
+                                  "ATTACH DATABASE $catalog AS published;";
             command.Parameters.AddWithValue( "$catalog", ReadOnlyUri( _databasePath ) );
             command.ExecuteNonQuery( );
             command.CommandText = "SELECT count(*) FROM main.sqlite_schema WHERE name='favorites';";
@@ -171,10 +199,17 @@ public sealed partial class SqliteCatalog
                 CreatePersonalSnapshot( connection, token );
             }
 
+            if ( ownedLease is not null )
+            {
+                route.Lease = ownedLease;
+                ownedLease = null;
+            }
+
             return ConfigureRanking( connection );
         }
         catch
         {
+            ownedLease?.Dispose( );
             connection.Dispose( );
             throw;
         }
@@ -277,7 +312,7 @@ public sealed partial class SqliteCatalog
         using SqliteConnection connection = new( new SqliteConnectionStringBuilder( _connectionString ) { Pooling = false }.ToString( ) );
         connection.Open( );
         using var command = connection.CreateCommand( );
-        command.CommandText = "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=FULL;";
+        command.CommandText = $"PRAGMA busy_timeout={_busyTimeoutMilliseconds}; PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=FULL;";
         command.ExecuteNonQuery( );
         command.CommandText = ReadToken;
         if ( command.ExecuteScalar( ) is not string id || !File.Exists( PendingPath( id ) ) )

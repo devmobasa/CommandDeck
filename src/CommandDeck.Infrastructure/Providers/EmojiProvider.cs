@@ -212,14 +212,15 @@ public sealed class EmojiProvider : ICommandProvider
         matches.Sort( static ( left, right ) => right.Score.CompareTo( left.Score ) );
         List<SearchResult> results = [];
 
-        foreach ( (var emoji, var _) in matches )
+        foreach ( (var emoji, var score) in matches )
         {
             if ( results.Count >= limit )
             {
                 break;
             }
 
-            results.Add( BuildResult( emoji ) );
+            var normalized = text.Length == 0 ? 1.0 : ( double ) score / ExactNameScore;
+            results.Add( BuildResult( emoji, normalized ) );
         }
 
         return ValueTask.FromResult<IReadOnlyList<SearchResult>>( results );
@@ -245,7 +246,7 @@ public sealed class EmojiProvider : ICommandProvider
         return emoji.Keywords.Contains( query, StringComparison.OrdinalIgnoreCase ) ? KeywordScore : 0;
     }
 
-    private static SearchResult BuildResult( Emoji emoji ) => new( )
+    private static SearchResult BuildResult( Emoji emoji, double score ) => new( )
     {
         Id = ResultIdPrefix + emoji.Name,
         Kind = ResultKinds.Emoji,
@@ -254,7 +255,7 @@ public sealed class EmojiProvider : ICommandProvider
         Icon = emoji.Glyph,
         ProviderId = ProviderIds.Emoji,
         SourceId = SourceIds.Emoji,
-        Score = 1,
+        Score = score,
         Details = [new DetailField( "Keywords", emoji.Keywords )],
         Actions =
         [

@@ -81,6 +81,13 @@ public static partial class Program
         }
     }
 
+    private static void ApplicationChangesWaitForQuietWithABound( )
+    {
+        Equal( 1000L, IndexCoordinator.ApplicationRefreshDelay( 0, 0, 0 ) );
+        Equal( 900L, IndexCoordinator.ApplicationRefreshDelay( 0, 900, 1000 ) );
+        Equal( 0L, IndexCoordinator.ApplicationRefreshDelay( 0, 4900, 5000 ) );
+    }
+
     private static Task InstalledApplicationBecomesSearchableAsync( ) =>
         WithWatchedApplicationsAsync( async fixture =>
         {

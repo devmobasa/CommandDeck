@@ -9,6 +9,7 @@ var EnvironmentVariableNames = Object.freeze({
   ClaudeConfigDirectory: "CLAUDE_CONFIG_DIR",
   CodexHome: "CODEX_HOME",
   CondaPackageDirectories: "CONDA_PKGS_DIRS",
+  CudaCachePath: "CUDA_CACHE_PATH",
   DbusSessionBusAddress: "DBUS_SESSION_BUS_ADDRESS",
   DotnetRoot: "DOTNET_ROOT",
   EnableDiagnostics: "DOTNET_EnableDiagnostics",

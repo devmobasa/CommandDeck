@@ -40,6 +40,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
     private readonly int _capacity;
     private long _onDisk;
     private StreamReader? _tail;
+    private FileStream? _journalWriter;
     private long _checkpoint;
     private FileStream? _ownerLease;
     private bool _unflushed;
@@ -190,12 +191,10 @@ internal sealed partial class IncrementalEventJournal : IDisposable
             var line = Serialize( entry );
             OpenWindow( );
 
-            using ( var stream = OpenPrivateFile( _journalPath, FileMode.Append, FileAccess.Write, FileShare.Read ) )
-            {
-                using StreamWriter writer = new( stream, Encoding.UTF8, leaveOpen: true );
-                writer.WriteLine( line );
-                writer.Flush( );
-            }
+            var stream = EnsureJournalWriter( );
+            var bytes = Encoding.UTF8.GetBytes( line + Environment.NewLine );
+            stream.Write( bytes );
+            stream.Flush( flushToDisk: false );
 
             _unflushed = true;
             _lastWriteAt = Environment.TickCount64;
@@ -408,10 +407,9 @@ internal sealed partial class IncrementalEventJournal : IDisposable
 
     private void TruncateJournal( )
     {
-        using ( var stream = OpenPrivateFile( _journalPath, FileMode.Open, FileAccess.Write, FileShare.Read ) )
-        {
-            stream.SetLength( 0 );
-        }
+        var stream = EnsureJournalWriter( );
+        stream.SetLength( 0 );
+        stream.Position = 0;
 
         _unflushed = true;
         _journalLines = 0;
@@ -419,6 +417,7 @@ internal sealed partial class IncrementalEventJournal : IDisposable
 
     private void RewriteJournal( )
     {
+        CloseJournalWriter( );
         var temporaryPath = _journalPath + AtomicFileNames.TemporarySuffix;
         using ( var stream = OpenPrivateFile( temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None ) )
         {
@@ -434,10 +433,35 @@ internal sealed partial class IncrementalEventJournal : IDisposable
         }
 
         File.Move( temporaryPath, _journalPath, overwrite: true );
-        EnsurePrivateMode( _journalPath );
         _unflushed = true;
         _parentUnflushed = true;
         _journalLines = _events.Count;
+    }
+
+    private FileStream EnsureJournalWriter( )
+    {
+        if ( _journalWriter is not null )
+        {
+            return _journalWriter;
+        }
+
+        // Keep a single open write handle positioned at EOF so bursts avoid per-event open/chmod/close syscalls.
+        FileStreamOptions options = CreateJournalFileOptions( FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read );
+        if ( OperatingSystem.IsLinux( ) )
+        {
+            options.UnixCreateMode = FilePermissions.PrivateFile;
+        }
+
+        _journalWriter = new FileStream( _journalPath, options );
+        _journalWriter.Seek( 0, SeekOrigin.End );
+
+        return _journalWriter;
+    }
+
+    private void CloseJournalWriter( )
+    {
+        _journalWriter?.Dispose( );
+        _journalWriter = null;
     }
 
     private bool NeedsCompaction( )

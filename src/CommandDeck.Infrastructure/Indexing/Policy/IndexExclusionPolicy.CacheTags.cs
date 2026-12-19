@@ -5,10 +5,19 @@ namespace CommandDeck;
 // policy inputs, so a tag that appears or goes away rescans its folder.
 internal sealed partial class IndexExclusionPolicy
 {
-    // Traversal: a folder reached through folders already checked.
-    private IndexExclusion? MatchCacheDirectory( string path, bool directory )
+    // Traversal: a folder reached through folders already checked. Returns any
+    // loaded directory markers so later policy checks do not enumerate them twice.
+    private IndexExclusion? MatchCacheDirectory( string path, bool directory, out IReadOnlySet<string>? markers )
     {
-        return directory && _folders.CacheDirectoryTagsId is not null && IsTaggedCache( path ) ? CacheDirectoryExclusion( ) : null;
+        markers = null;
+        if ( !directory || _folders.CacheDirectoryTagsId is null )
+        {
+            return null;
+        }
+
+        markers = _inputs.Markers( path );
+
+        return IsTaggedCache( path, markers ) ? CacheDirectoryExclusion( ) : null;
     }
 
     // Any path inside a tagged folder that lies below the indexed folder.
@@ -21,7 +30,7 @@ internal sealed partial class IndexExclusionPolicy
 
         foreach ( var ancestor in RepositoryIgnorePolicy.Ancestors( path, directory ) )
         {
-            if ( !IsOutsideAncestorTraversal( boundary, ancestor ) && IsTaggedCache( ancestor ) )
+            if ( !IsOutsideAncestorTraversal( boundary, ancestor ) && IsTaggedCache( ancestor, _inputs.Markers( ancestor ) ) )
             {
                 return CacheDirectoryExclusion( );
             }
@@ -30,8 +39,8 @@ internal sealed partial class IndexExclusionPolicy
         return null;
     }
 
-    private bool IsTaggedCache( string directory ) =>
-        _inputs.Markers( directory ).Contains( IndexingConstants.CacheDirectoryTag )
+    private bool IsTaggedCache( string directory, IReadOnlySet<string> markers ) =>
+        markers.Contains( IndexingConstants.CacheDirectoryTag )
         && _inputs
             .ReadText( Path.Join( directory, IndexingConstants.CacheDirectoryTag ) )
             .Text.StartsWith( IndexingConstants.CacheDirectoryTagSignature, StringComparison.Ordinal );

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 
 namespace CommandDeck;
@@ -6,6 +7,7 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
 {
     private const long WalSizeLimitBytes = 16L * ByteUnits.BytesPerMebibyte;
     private readonly string _connectionPragmas;
+    private readonly int _busyTimeoutMilliseconds;
     private readonly string _databasePath;
     private readonly string _connectionString;
     private readonly TimeProvider _timeProvider;
@@ -16,7 +18,13 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
     private readonly IMimeTypeResolver _mimeTypeResolver;
     private readonly SemaphoreSlim _initializationLock = new( 1, 1 );
     private readonly SemaphoreSlim _fileHandlerCacheLock = new( 1, 1 );
-    private IReadOnlyList<HandlerRecord>? _fileHandlerCache;
+    private readonly ConditionalWeakTable<SQLitePCL.sqlite3, ConnectionHandleState> _initializedHandles = new( );
+    private volatile IReadOnlyList<HandlerRecord>? _fileHandlerCache;
+
+    private sealed class ConnectionHandleState
+    {
+        public bool CheckpointConfigured;
+    }
     private volatile bool _initialized;
     private readonly SqliteLauncherPreferenceStore _launcherPreferences;
 
@@ -47,10 +55,12 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
 
         _connectionString = builder.ToString( );
 
+        _busyTimeoutMilliseconds = Math.Max( 0, options.BusyTimeoutMilliseconds );
+
         _connectionPragmas = string.Create( System.Globalization.CultureInfo.InvariantCulture, $"""
                                                                                                 PRAGMA foreign_keys = ON;
                                                                                                 PRAGMA synchronous = NORMAL;
-                                                                                                PRAGMA busy_timeout = {Math.Max( 0, options.BusyTimeoutMilliseconds )};
+                                                                                                PRAGMA busy_timeout = {_busyTimeoutMilliseconds};
                                                                                                 PRAGMA temp_store = FILE;
                                                                                                 PRAGMA journal_size_limit = {WalSizeLimitBytes};
                                                                                                 """ );
@@ -181,7 +191,12 @@ public sealed partial class SqliteCatalog : ISearchCatalog, ICatalogOperations, 
 
             if ( _initialized )
             {
-                ConfigureCheckpointOwner( connection );
+                var state = _initializedHandles.GetOrCreateValue( connection.Handle! );
+                if ( !state.CheckpointConfigured )
+                {
+                    ConfigureCheckpointOwner( connection );
+                    state.CheckpointConfigured = true;
+                }
             }
         }
         catch

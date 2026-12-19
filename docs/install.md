@@ -386,10 +386,13 @@ journalctl --user -u commanddeck.service -n 100 --no-pager
 omarchy plugin validate ./qml
 ```
 
-A failed Herdr command logs `event=herdr.command_failed` with its exit code and
-first error line; a failed Herdr desktop app command logs
-`event=herdr_app.command_failed`. Read those with
-`journalctl --user -u commanddeck.service -g 'herdr(_app)?.command_failed'`.
+When the Herdr server is stopped or its app window is closed, the daemon logs
+`event=herdr.unavailable` or `event=herdr_app.unavailable` at Info level.
+Each client logs this once until recovery. A status check that reports a stopped
+server keeps the notice suppressed. Other failures
+log a warning with `event=herdr.command_failed` or `event=herdr_app.command_failed`,
+the command outcome and the first error line. Read both levels with
+`journalctl --user -u commanddeck.service -g 'herdr(_app)?\.(command_failed|unavailable)'`.
 
 `commanddeck doctor` also reads the desktop wiring without changing it. It
 checks that the plugin is installed and enabled in `~/.config/omarchy/shell.json`,

@@ -34,7 +34,7 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
         // late interrupt cannot cut the cleanup short.
         await using var stage = new GenerationStage( connection, PublicationObserver );
 
-        if ( changes[0].Background && changes.Any( static change => change.ScanDirectory ) )
+        if ( changes.Any( static change => change.ScanDirectory ) )
         {
             stage.ReserveDirectoryCache( );
         }
@@ -89,6 +89,7 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
         using var remove = connection.CreateCommand( );
         remove.CommandText = "INSERT OR IGNORE INTO temp.staged_removals VALUES($search, $item);";
         AddParameters( remove, "$search", "$item" );
+        remove.Prepare( );
 
         await ComparePathsAsync( connection, changes, stager, remove, delta, cancellationToken ).ConfigureAwait( false );
         await StageRemovalsAsync( connection, changes, remove, delta, cancellationToken ).ConfigureAwait( false );
@@ -303,8 +304,7 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
         return false;
     }
 
-    private static async ValueTask CompareItemAsync( SqliteCommand compare, IndexedItem item, RowStager stager, SqliteCommand remove,
-        PathDelta delta, StageBatch batch, CancellationToken cancellationToken )
+    private static void BindComparison( SqliteCommand compare, IndexedItem item )
     {
         BindItem( compare, item );
         compare.Parameters["$search_title"].Value = SearchTitle( item.Title, item.IncludeTitleInSearch );
@@ -312,6 +312,12 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
         compare.Parameters["$search_path"].Value = SearchMetadata( item.Path, item.IncludeMetadataInSearch );
         compare.Parameters["$body"].Value = item.Body ?? string.Empty;
         compare.Parameters["$config_keys"].Value = item.ConfigKeys ?? string.Empty;
+    }
+
+    private static async ValueTask CompareItemAsync( SqliteCommand compare, IndexedItem item, RowStager stager, SqliteCommand remove,
+        PathDelta delta, StageBatch batch, CancellationToken cancellationToken )
+    {
+        BindComparison( compare, item );
         long? keep = null;
         bool existing;
         using ( var reader = compare.ExecuteReader( ) )
@@ -338,16 +344,14 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
                 }
                 else if ( !reader.IsDBNull( 0 ) )
                 {
+                    batch.Reserve( 128 );
                     StageRemoval( remove, reader.GetInt64( 0 ), null, delta );
                 }
             }
         }
 
         var bytes = StageEstimate( item, keep is null );
-        if ( delta.Background )
-        {
-            batch.Reserve( bytes );
-        }
+        batch.Reserve( bytes );
 
         await delta.StageAsync( bytes, cancellationToken ).ConfigureAwait( false );
         if ( stager.Stage( item, delta.Window, keep, cancellationToken ) )
@@ -362,25 +366,72 @@ public sealed partial class SqliteCatalog : IStagedPathChangeStore
     private static async ValueTask StageRemovalsAsync( SqliteConnection connection, IReadOnlyList<StagedPathChange> changes, SqliteCommand remove,
         PathDelta delta, CancellationToken cancellationToken )
     {
+        const int removalBatchLimit = 2048;
         using var command = CreatePathCandidatesCommand( connection );
         command.Prepare( );
+        List<(long SearchId, string ItemId)> pending = [];
 
         foreach ( var change in changes )
         {
             var scope = new IndexedPathChange { Path = change.Path, RemoveDescendants = change.RemoveDescendants };
             BindPathRemoval( command, scope, PathPrefix( change.Path ) );
-            using var reader = command.ExecuteReader( );
-            while ( reader.Read( ) )
+
+            using ( var reader = command.ExecuteReader( ) )
             {
-                cancellationToken.ThrowIfCancellationRequested( );
-                var id = reader.GetInt64( 0 );
-                if ( !delta.Seen.Contains( id ) && change.Preserve?.Invoke( reader.GetString( 2 ) ) != true )
+                while ( reader.Read( ) )
                 {
-                    await delta.StageAsync( Math.Max( 128, 24 + System.Text.Encoding.UTF8.GetByteCount( reader.GetString( 1 ) ) ), cancellationToken )
-                        .ConfigureAwait( false );
-                    StageRemoval( remove, id, reader.GetString( 1 ), delta );
+                    cancellationToken.ThrowIfCancellationRequested( );
+                    if ( reader.IsDBNull( 0 ) )
+                    {
+                        continue;
+                    }
+
+                    var id = reader.GetInt64( 0 );
+                    if ( !delta.Seen.Contains( id ) && change.Preserve?.Invoke( reader.GetString( 2 ) ) != true )
+                    {
+                        var itemId = reader.GetString( 1 );
+                        var bytes = Math.Max( 128, 24 + System.Text.Encoding.UTF8.GetByteCount( itemId ) );
+                        await delta.StageAsync( bytes, cancellationToken )
+                            .ConfigureAwait( false );
+                        pending.Add( (id, itemId) );
+                    }
                 }
             }
+
+            if ( pending.Count >= removalBatchLimit )
+            {
+                FlushPendingRemovals( connection, remove, pending, delta );
+            }
+        }
+
+        FlushPendingRemovals( connection, remove, pending, delta );
+    }
+
+    private static void FlushPendingRemovals( SqliteConnection connection, SqliteCommand remove, List<(long SearchId, string ItemId)> pending,
+        PathDelta delta )
+    {
+        if ( pending.Count == 0 )
+        {
+            return;
+        }
+
+        using var transaction = connection.BeginTransaction( deferred: true );
+        remove.Transaction = transaction;
+
+        try
+        {
+            foreach ( var (searchId, itemId) in pending )
+            {
+                StageRemoval( remove, searchId, itemId, delta );
+            }
+
+            using var scope = delta.Window is null ? default : delta.Window.Enter( );
+            transaction.Commit( );
+        }
+        finally
+        {
+            remove.Transaction = null;
+            pending.Clear( );
         }
     }
 

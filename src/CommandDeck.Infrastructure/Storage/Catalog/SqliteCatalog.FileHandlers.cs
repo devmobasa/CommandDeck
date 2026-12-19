@@ -376,8 +376,12 @@ public sealed class SharedMimeTypeResolver : IMimeTypeResolver
         try
         {
             FileInfo info = new( path );
+            if ( !info.Exists )
+            {
+                return default;
+            }
 
-            return new FileStamp( info.Exists, info.Length, info.LastWriteTimeUtc.Ticks );
+            return new FileStamp( Exists: true, info.Length, info.LastWriteTimeUtc.Ticks );
         }
         catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException or ArgumentException )
         {

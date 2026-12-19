@@ -287,7 +287,9 @@ public static partial class Program
     }
 
     private static bool IsProductionSource( string path ) =>
-        (path.EndsWith( ".cs", StringComparison.Ordinal ) || IsUiSource( path )) &&
+        (path.EndsWith( ".cs", StringComparison.Ordinal ) || IsUiSource( path )) && IsNotBuildOutput( path );
+
+    private static bool IsNotBuildOutput( string path ) =>
         !path.Contains( $"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal ) &&
         !path.Contains( $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal );
 
@@ -316,7 +318,7 @@ public static partial class Program
         string[] directories = ["src", "qml", "scripts", "tests"];
         foreach ( var path in directories
                      .SelectMany( directory => Directory.EnumerateFiles( Path.Combine( root, directory ), "*", SearchOption.AllDirectories ) )
-                     .Where( path => extensions.Contains( Path.GetExtension( path ), StringComparer.Ordinal ) && IsProductionSource( path ) ) )
+                     .Where( path => extensions.Contains( Path.GetExtension( path ), StringComparer.Ordinal ) && IsNotBuildOutput( path ) ) )
         {
             var lines = File.ReadAllLines( path );
             var header = string.Join( '\n', lines.Take( 3 ) );

@@ -96,15 +96,31 @@ public static partial class Program
             True( (await new HerdrAppClient( fake.Runner, static ( ) => true ).ListAsync( CancellationToken.None )) is null );
         }
 
-        // A closed window logs once a minute, with only the command word.
-        List<string> lines = [];
-        HerdrAppFake closed = new( ) { Respond = _ => failures[0] };
-        HerdrAppClient logging = new( closed.Runner, static ( ) => true, log: lines.Add );
+        List<string> warnings = [];
+        List<string> notices = [];
+        var result = failures[0];
+        HerdrAppFake closed = new( ) { Respond = _ => result };
+        HerdrAppClient logging = new( closed.Runner, static ( ) => true, log: warnings.Add, notice: notices.Add );
         await logging.ListAsync( CancellationToken.None );
         await logging.ListAsync( CancellationToken.None );
+        Equal( 0, warnings.Count );
+        Equal( "event=herdr_app.unavailable reason=no_window", notices.Single( ) );
 
-        Equal( "event=herdr_app.command_failed command=\"ls\" outcome=exit exit_code=2 error=\"herdr-app: no Herdr window at " +
-               "/home/u/.config/herdr-app/herdr-app.sock: No such file or directory (os error 2)\"", lines.Single( ) );
+        result = HerdrResult( """{"error":"the window did not answer"}""", 1 );
+        await logging.ListAsync( default );
+        Equal( "event=herdr_app.command_failed command=\"ls\" outcome=exit exit_code=1 error=\"the window did not answer\"", warnings.Single( ) );
+
+        result = failures[0];
+        await logging.ListAsync( default );
+        Equal( 1, notices.Count );
+
+        result = HerdrResult( HerdrAppListJson );
+        await logging.ListAsync( default );
+        result = failures[0];
+        await logging.ListAsync( default );
+        Equal( 2, notices.Count );
+        Equal( notices[0], notices[1] );
+        Equal( 1, warnings.Count );
 
         HerdrAppFake throwing = new( ) { Respond = _ => throw new IOException( "spawn failed" ) };
 

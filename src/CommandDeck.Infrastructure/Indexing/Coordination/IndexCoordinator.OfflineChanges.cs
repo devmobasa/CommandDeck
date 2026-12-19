@@ -111,22 +111,20 @@ public sealed partial class IndexCoordinator
             return 0;
         }
 
-        var indexed = await LoadIndexedFileStatesAsync( canonicalRoot, cancellationToken )
+        // Consume entries as we visit them. Only the remaining paths need a deletion check.
+        var namesOnly = IndexesNamesOnly( root );
+        var indexed = await _catalog
+            .GetIndexedFileStatesAsync( canonicalRoot, namesOnly, cancellationToken )
             .ConfigureAwait( false );
 
-        // The watcher does not report writes in a root that indexes names only, so
-        // the stored size and time can be older than the file; its entry is not.
-        var namesOnly = IndexesNamesOnly( root );
-
-        HashSet<string> visited = new( StringComparer.Ordinal );
         List<IndexedPathChange> changes = [];
         long changed = 0;
 
         foreach ( var path in _files.EnumerateDirectoryFiles( root, cancellationToken ) )
         {
-            if ( namesOnly ? indexed.ContainsKey( path ) : MatchesIndexedDiskState( indexed, path ) )
+            if ( indexed.TryGetValue( path, out var state ) && (state is null || MatchesDisk( state )) )
             {
-                visited.Add( path );
+                indexed.Remove( path );
 
                 continue;
             }
@@ -140,9 +138,8 @@ public sealed partial class IndexCoordinator
                 continue;
             }
 
-            visited.Add( canonicalPath );
-
-            if ( IsUnindexedEmptyPath( indexed, items, canonicalPath ) )
+            var existed = indexed.Remove( canonicalPath );
+            if ( !existed && items.Count == 0 )
             {
                 continue;
             }
@@ -153,9 +150,11 @@ public sealed partial class IndexCoordinator
                 .ConfigureAwait( false );
         }
 
+        var nestedRootPrefixes = GetNestedCanonicalRootPrefixes( canonicalRoot );
+
         foreach ( var path in indexed.Keys )
         {
-            if ( IsVisitedOrPresent( visited, path ) )
+            if ( IsUnderAnyPrefix( path, nestedRootPrefixes ) || !IndexPathProbe.Missing( path ) )
             {
                 continue;
             }
@@ -221,26 +220,41 @@ public sealed partial class IndexCoordinator
         return _incremental.IsPausedUntilFullScan || _incremental.PolicyReconciliationRequired;
     }
 
-    private static bool MatchesIndexedDiskState( Dictionary<string, IndexedFileState> indexed, string path )
-    {
-        return indexed.TryGetValue( path, out var state ) && MatchesDisk( state );
-    }
-
-    private static bool IsUnindexedEmptyPath( Dictionary<string, IndexedFileState> indexed, IReadOnlyList<IndexedItem> items, string canonicalPath )
-    {
-        return items.Count == 0 && !indexed.ContainsKey( canonicalPath );
-    }
-
-    private static bool IsVisitedOrPresent( HashSet<string> visited, string path )
-    {
-        return visited.Contains( path ) || !IndexPathProbe.Missing( path );
-    }
-
     private bool IndexesNamesOnly( string root )
     {
         return _options.Indexing.Roots.Any( options =>
             string.Equals( Path.TrimEndingDirectorySeparator( PathExpansion.Expand( options.Path ) ), Path.TrimEndingDirectorySeparator( root ),
                 StringComparison.Ordinal ) && FileIndexPolicyResolver.IndexesNamesOnly( options ) );
+    }
+
+    private string[] GetNestedCanonicalRootPrefixes( string canonicalRoot )
+    {
+        var rootPrefix = Path.EndsInDirectorySeparator( canonicalRoot ) ? canonicalRoot : canonicalRoot + Path.DirectorySeparatorChar;
+        List<string> nested = [];
+
+        foreach ( var (boundary, _) in _files.Exclusions.ResolveRoots( ) )
+        {
+            var other = boundary.CanonicalRoot;
+            if ( other.Length > rootPrefix.Length && other.StartsWith( rootPrefix, StringComparison.Ordinal ) )
+            {
+                nested.Add( Path.EndsInDirectorySeparator( other ) ? other : other + Path.DirectorySeparatorChar );
+            }
+        }
+
+        return [.. nested];
+    }
+
+    private static bool IsUnderAnyPrefix( string path, string[] prefixes )
+    {
+        foreach ( var prefix in prefixes )
+        {
+            if ( path.StartsWith( prefix, StringComparison.Ordinal ) )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private string[] GetOfflineReconciliationRoots( )
@@ -250,12 +264,5 @@ public sealed partial class IndexCoordinator
             .Roots.Where( static root => (root is { Watched: true, Paused: false, LastSuccessAt: not null }) )
             .Select( static root => root.Path )
             .ToArray( );
-    }
-
-    private async ValueTask<Dictionary<string, IndexedFileState>> LoadIndexedFileStatesAsync( string canonicalRoot, CancellationToken cancellationToken )
-    {
-        return (await _catalog
-            .GetIndexedFileStatesAsync( canonicalRoot, cancellationToken )
-            .ConfigureAwait( false )).ToDictionary( static state => state.Path, StringComparer.Ordinal );
     }
 }

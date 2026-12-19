@@ -95,6 +95,7 @@ Rectangle {
   // Those controls hide in response to controller state, so re-check after each change.
   Connections {
     target: surface.controller
+    enabled: surface.visible
     function onEntriesChanged() { Qt.callLater(surface.recoverFocus) }
     function onCursorChanged() { Qt.callLater(surface.recoverFocus) }
     function onPreviewChanged() { Qt.callLater(surface.recoverFocus) }
@@ -104,6 +105,7 @@ Rectangle {
   }
   Connections {
     target: surface.Window.window
+    enabled: surface.visible
     function onActiveFocusItemChanged() { if (surface.visible) Qt.callLater(surface.recoverFocus) }
   }
   function leave() {
@@ -535,10 +537,10 @@ Rectangle {
   }
   Connections {
     target: surface.controller
-    function onOpenPrepared() { dialog.show(Ui.ClipboardDialogPurpose.Open, surface.openInvoker || search) }
+    function onOpenPrepared() { if (surface.visible) dialog.show(Ui.ClipboardDialogPurpose.Open, surface.openInvoker || search) }
     function onNoticeChanged() { if (surface.visible && surface.controller.notice.length > 0) toast.show(surface.controller.notice) }
     function onSelectedIndexChanged() {
-      if (surface.controller.selectedIndex >= 0) rows.positionViewAtIndex(surface.controller.selectedIndex, ListView.Contain)
+      if (surface.visible && surface.controller.selectedIndex >= 0) rows.positionViewAtIndex(surface.controller.selectedIndex, ListView.Contain)
     }
   }
   ClipboardBrowserDialogs { id: dialog; theme: surface.theme; controller: surface.controller }

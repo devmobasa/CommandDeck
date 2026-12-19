@@ -132,6 +132,9 @@ public static partial class Program
 
             Equal( "open-with:viewer.desktop", await OpenWithAsync( ) );
             await catalog.ReplaceApplicationsAsync( [Handler( "editor.desktop", "Fixture Editor" )], default );
+            var revision = catalog.SearchRevision;
+            await catalog.ReplaceApplicationsAsync( [Handler( "editor.desktop", "Fixture Editor" )], default );
+            Equal( revision, catalog.SearchRevision );
             Equal( "open-with:editor.desktop", await OpenWithAsync( ) );
             Equal( "app:editor.desktop", (await catalog.SearchAsync( QueryParser.Parse( "Fixture Editor" ), 10, default )).Single( ).Id );
             Equal( 0, (await catalog.SearchAsync( QueryParser.Parse( "Fixture Viewer" ), 10, default )).Count );

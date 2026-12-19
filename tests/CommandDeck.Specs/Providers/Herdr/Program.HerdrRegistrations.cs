@@ -26,6 +26,8 @@ public static partial class Program
         await RunAsync( "herdr client treats process and parse failures as typed outcomes", HerdrClientReportsTypedFailuresAsync );
         await RunAsync( "herdr client asks again once after a status crash", HerdrClientAsksAgainAfterAStatusCrashAsync );
         await RunAsync( "herdr client logs failures without arguments or flooding", HerdrClientLogsFailuresWithoutArgumentsOrFloodingAsync );
+        await RunAsync( "herdr client reports a stopped server once until recovery", HerdrClientReportsEachStopOnceAsync );
+        await RunAsync( "herdr client warns on other failures even with a stopped server", HerdrClientWarnsOnOtherFailuresAsync );
         await RunAsync( "herdr client lists both inventories with bounded limits and a clean environment", HerdrClientListsWithBoundsAsync );
         await RunAsync( "herdr client focuses with a literal id and verifies the acknowledgement", HerdrClientFocusesAndVerifiesAsync );
         await RunAsync( "herdr client maps focus errors and never retries a timeout", HerdrClientMapsFocusErrorsAsync );

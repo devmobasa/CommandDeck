@@ -130,19 +130,51 @@ public sealed partial class ClipboardPayloadDirectory : IDisposable
     {
         lock ( _gate )
         {
-            EnsureOpen( );
-            var name = Name( id, staging );
-            RequireNoLeases( name );
-            using var file = OpenExisting( name );
-            if ( HasUnlinkFailed( file, name ) )
+            if ( DeleteCore( id, staging ) )
             {
-                throw new IOException( "Clipboard payload cleanup could not unlink the owned file." );
+                FlushDirectory( );
             }
-
-            // Absence also needs directory durability before the ledger releases its charge.
-            FlushDirectory( );
-            _identities.Remove( name );
         }
+    }
+
+    internal bool DeleteWithoutFlush( Guid id, bool staging )
+    {
+        lock ( _gate )
+        {
+            return DeleteCore( id, staging );
+        }
+    }
+
+    internal void FlushDirectoryChanges( )
+    {
+        lock ( _gate )
+        {
+            EnsureOpen( );
+            FlushDirectory( );
+        }
+    }
+
+    private bool DeleteCore( Guid id, bool staging )
+    {
+        EnsureOpen( );
+        var name = Name( id, staging );
+        RequireNoLeases( name );
+        using var file = OpenExisting( name );
+        if ( file is null )
+        {
+            _identities.Remove( name );
+
+            return false;
+        }
+
+        if ( UnlinkAt( _directory, name, 0 ) != 0 )
+        {
+            throw new IOException( "Clipboard payload cleanup could not unlink the owned file." );
+        }
+
+        _identities.Remove( name );
+
+        return true;
     }
 
     public IReadOnlyList<ClipboardPayloadFile> Inventory( )
@@ -288,11 +320,6 @@ public sealed partial class ClipboardPayloadDirectory : IDisposable
         {
             _directory.Dispose( );
         }
-    }
-
-    private bool HasUnlinkFailed( SafeFileHandle? file, string name )
-    {
-        return file is not null && UnlinkAt( _directory, name, 0 ) != 0;
     }
 
     private bool HasIdentityChanged( string name, string identity )

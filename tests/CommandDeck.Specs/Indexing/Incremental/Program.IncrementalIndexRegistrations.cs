@@ -199,6 +199,7 @@ public static partial class Program
             Equal( "/r/repo-two", Scopes( "/r" ) );
         } );
         await RunAsync( "watcher overflow survives restart and reconciles only its root", WatcherOverflowSurvivesRestartAndReconcilesOnlyItsRootAsync );
+        await RunAsync( "scheduled integrity runs daily across upgrades and restarts", ScheduledIntegrityRunsDailyAsync );
         await RunAsync( "scheduled maintenance is due once and persists its result", ScheduledMaintenanceIsDueOnceAndPersistsItsResultAsync );
         await RunAsync( "scheduled maintenance defers under pressure", MaintenanceDefersUnderPressureAsync );
         await RunAsync( "incremental index applies create update rename atomic save and delete", IncrementalIndexAppliesFileLifecycleAsync );

@@ -162,6 +162,7 @@ Item {
 
   Connections {
     target: root.monitor
+    enabled: root.eligible
     function onLastIpcObjectChanged() {
       const value = root.monitor.lastIpcObject
       const shape = JSON.stringify([value.x, value.y, value.width, value.height, value.scale, value.transform])

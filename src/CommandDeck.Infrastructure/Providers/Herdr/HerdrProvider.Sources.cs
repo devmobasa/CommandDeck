@@ -13,6 +13,100 @@ public sealed partial class HerdrProvider
     // so the lists get until a reserve before it for building the rows.
     private static readonly long MaximumDeadlineReserve = Stopwatch.Frequency / 20;
 
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly TimeSpan _cacheLifetime = cacheLifetime ?? TimeSpan.Zero;
+    private readonly TimeSpan _unavailableBackoff = unavailableBackoff ?? TimeSpan.Zero;
+    private readonly CachedFetch<HerdrInventory> _terminalInventoryCache = new( );
+    private readonly CachedFetch<HerdrAppInventory> _appInventoryCache = new( );
+    private readonly CachedFetch<IReadOnlyList<HerdrAgent>> _terminalAgentsCache = new( );
+
+    private sealed class CachedFetch<T> where T : class
+    {
+        private readonly Lock _gate = new( );
+        private bool _hasValue;
+        private T? _value;
+        private DateTimeOffset _expires;
+        private long _generation;
+        private Task<T?>? _inFlight;
+        private long _inFlightGeneration;
+
+        public Task<T?> GetOrFetchAsync( TimeProvider clock, TimeSpan positiveLifetime, TimeSpan negativeLifetime, long generation,
+            Func<CancellationToken, ValueTask<T?>> fetch, CancellationToken cancellationToken )
+        {
+            if ( positiveLifetime <= TimeSpan.Zero && negativeLifetime <= TimeSpan.Zero )
+            {
+                return fetch( cancellationToken ).AsTask( );
+            }
+
+            var now = clock.GetUtcNow( );
+            Task<T?> running;
+
+            lock ( _gate )
+            {
+                if ( _hasValue && _generation == generation && now < _expires )
+                {
+                    return Task.FromResult( _value );
+                }
+
+                if ( _inFlight is not null && _inFlightGeneration == generation )
+                {
+                    running = _inFlight;
+                }
+                else
+                {
+                    running = FetchAndStoreAsync( clock, positiveLifetime, negativeLifetime, generation, fetch );
+                    _inFlight = running;
+                    _inFlightGeneration = generation;
+                }
+            }
+
+            return running.WaitAsync( cancellationToken );
+        }
+
+        private async Task<T?> FetchAndStoreAsync( TimeProvider clock, TimeSpan positiveLifetime, TimeSpan negativeLifetime, long generation,
+            Func<CancellationToken, ValueTask<T?>> fetch )
+        {
+            try
+            {
+                var value = await fetch( CancellationToken.None )
+                    .ConfigureAwait( false );
+
+                var ttl = value is not null ? positiveLifetime : negativeLifetime;
+                var expires = ttl > TimeSpan.Zero ? clock.GetUtcNow( ) + ttl : DateTimeOffset.MinValue;
+
+                lock ( _gate )
+                {
+                    if ( _inFlightGeneration == generation )
+                    {
+                        _inFlight = null;
+                    }
+
+                    if ( ttl > TimeSpan.Zero )
+                    {
+                        _hasValue = true;
+                        _value = value;
+                        _generation = generation;
+                        _expires = expires;
+                    }
+                }
+
+                return value;
+            }
+            catch
+            {
+                lock ( _gate )
+                {
+                    if ( _inFlightGeneration == generation )
+                    {
+                        _inFlight = null;
+                    }
+                }
+
+                throw;
+            }
+        }
+    }
+
     private bool IsInstalled => client.IsInstalled || app?.IsInstalled == true;
 
     // The coordinator's deadline less the reserve, at most a quarter of the
@@ -52,9 +146,8 @@ public sealed partial class HerdrProvider
         var terminal = useTerminal ? ListTerminalAsync( lists.Token ) : Task.FromResult<HerdrInventory?>( null );
         var desktop = useDesktop ? ListAppAsync( lists.Token ) : Task.FromResult<HerdrAppInventory?>( null );
         var terminalAgents = useTerminal && client.IsInstalled
-            ? client
-                .ListAgentsAsync( lists.Token )
-                .AsTask( )
+            ? _terminalAgentsCache.GetOrFetchAsync( _time, _cacheLifetime, _unavailableBackoff, client.ChangeGeneration, client.ListAgentsAsync,
+                lists.Token )
             : Task.FromResult<IReadOnlyList<HerdrAgent>?>( null );
 
         await WaitForAnswersAsync( [terminal, desktop, terminalAgents], ( ) => Collect( ) is ({ } partial, { } listed ) && showsRows( partial, listed ),
@@ -104,40 +197,45 @@ public sealed partial class HerdrProvider
         var stopped = Task.Delay( Timeout.InfiniteTimeSpan, timer.Token );
         var cutoff = cutoffAt is { } at ? Task.Delay( Max( Stopwatch.GetElapsedTime( Stopwatch.GetTimestamp( ), at ), TimeSpan.Zero ), timer.Token ) : null;
 
-        while ( true )
+        try
         {
-            // The wake set is taken before the checks, so anything that ends
-            // after them still wakes the wait.
-            List<Task> wakes = [all, stopped, .. lists.Where( static list => !list.IsCompleted )];
-            if ( cutoff is { IsCompleted: false } )
+            while ( true )
             {
-                wakes.Add( cutoff );
-            }
+                // The wake set is taken before the checks, so anything that ends
+                // after them still wakes the wait.
+                List<Task> wakes = [all, stopped, .. lists.Where( static list => !list.IsCompleted )];
+                if ( cutoff is { IsCompleted: false } )
+                {
+                    wakes.Add( cutoff );
+                }
 
-            if ( all.IsCompleted || cancellationToken.IsCancellationRequested || cutoff is { IsCompleted: true } && answered( ) )
-            {
-                break;
-            }
+                if ( all.IsCompleted || cancellationToken.IsCancellationRequested || cutoff is { IsCompleted: true } && answered( ) )
+                {
+                    break;
+                }
 
-            await Task
-                .WhenAny( wakes )
-                .ConfigureAwait( false );
+                await Task
+                    .WhenAny( wakes )
+                    .ConfigureAwait( false );
+            }
         }
-
-        await timer
-            .CancelAsync( )
-            .ConfigureAwait( false );
-
-        // Late lists are stopped without waiting for their cancellation
-        // callbacks, which could outlast the reserve; the source is disposed
-        // once those callbacks and every list have finished.
-        var settled = Task.WhenAll( running.CancelAsync( ), all );
-        Observe( settled );
-        _ = settled.ContinueWith( _ => running.Dispose( ), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default );
-
-        foreach ( var list in lists.Where( static list => !list.IsCompletedSuccessfully ) )
+        finally
         {
-            Observe( list );
+            await timer
+                .CancelAsync( )
+                .ConfigureAwait( false );
+
+            // Late lists are stopped without waiting for their cancellation
+            // callbacks, which could outlast the reserve; the source is disposed
+            // once those callbacks and every list have finished.
+            var settled = Task.WhenAll( running.CancelAsync( ), all );
+            Observe( settled );
+            _ = settled.ContinueWith( _ => running.Dispose( ), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default );
+
+            foreach ( var list in lists.Where( static list => !list.IsCompletedSuccessfully ) )
+            {
+                Observe( list );
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested( );
@@ -153,16 +251,13 @@ public sealed partial class HerdrProvider
 
     private Task<HerdrInventory?> ListTerminalAsync( CancellationToken cancellationToken ) =>
         client.IsInstalled
-            ? client
-                .ListAsync( cancellationToken )
-                .AsTask( )
+            ? _terminalInventoryCache.GetOrFetchAsync( _time, _cacheLifetime, _unavailableBackoff, client.ChangeGeneration, client.ListAsync,
+                cancellationToken )
             : Task.FromResult<HerdrInventory?>( null );
 
     private Task<HerdrAppInventory?> ListAppAsync( CancellationToken cancellationToken ) =>
         app is { IsInstalled: true }
-            ? app
-                .ListAsync( cancellationToken )
-                .AsTask( )
+            ? _appInventoryCache.GetOrFetchAsync( _time, _cacheLifetime, _unavailableBackoff, app.ChangeGeneration, app.ListAsync, cancellationToken )
             : Task.FromResult<HerdrAppInventory?>( null );
 
     // A terminal-app ID that looks like a desktop scope is left out, so every

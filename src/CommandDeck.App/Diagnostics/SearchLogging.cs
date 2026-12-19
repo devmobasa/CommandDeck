@@ -34,21 +34,17 @@ internal static class SearchLogging
             Timings.RecordSearch( durationMilliseconds );
         }
 
-        var error = errorType is null ? string.Empty : $" error_type={errorType}";
-        var message = $"event=search.complete request_id={requestId} query_chars={queryLength} " +
-                      $"duration_ms={durationMilliseconds} result_count={resultCount} status={status}{error}";
-
         if ( status == FailedStatus )
         {
-            AppLog.Warning( message );
+            AppLog.Warning( FormatSearchCompletion( requestId, queryLength, durationMilliseconds, resultCount, status, errorType ) );
         }
         else if ( IsSlowSearch( status, durationMilliseconds ) )
         {
-            AppLog.Info( message );
+            AppLog.Info( FormatSearchCompletion( requestId, queryLength, durationMilliseconds, resultCount, status, errorType ) );
         }
-        else
+        else if ( AppLog.Verbose )
         {
-            AppLog.Debug( message );
+            AppLog.Debug( FormatSearchCompletion( requestId, queryLength, durationMilliseconds, resultCount, status, errorType ) );
         }
     }
 
@@ -57,32 +53,36 @@ internal static class SearchLogging
         ArgumentNullException.ThrowIfNull( diagnostic );
         Timings.RecordProvider( diagnostic.ProviderId, diagnostic.DurationMilliseconds, diagnostic.Outcome );
 
-        string? error;
-        if ( diagnostic.ErrorType is null )
-        {
-            error = string.Empty;
-        }
-        else
-        {
-            error = $" error_type={diagnostic.ErrorType}";
-        }
-
-        var message = $"event=provider.{diagnostic.Outcome} provider={diagnostic.ProviderId} " +
-                      $"duration_ms={diagnostic.DurationMilliseconds} " +
-                      $"result_count={diagnostic.ResultCount}{error}";
-
         if ( diagnostic.Outcome is SearchProviderOutcomes.TimedOut or SearchProviderOutcomes.Failed )
         {
-            AppLog.Warning( message );
+            AppLog.Warning( FormatProviderDiagnostic( diagnostic ) );
         }
         else if ( IsSlowProvider( diagnostic ) )
         {
-            AppLog.Info( message );
+            AppLog.Info( FormatProviderDiagnostic( diagnostic ) );
         }
-        else
+        else if ( AppLog.Verbose )
         {
-            AppLog.Debug( message );
+            AppLog.Debug( FormatProviderDiagnostic( diagnostic ) );
         }
+    }
+
+    private static string FormatSearchCompletion( long requestId, int queryLength, long durationMilliseconds, int resultCount, string status,
+        string? errorType )
+    {
+        var error = errorType is null ? string.Empty : $" error_type={errorType}";
+
+        return $"event=search.complete request_id={requestId} query_chars={queryLength} " +
+               $"duration_ms={durationMilliseconds} result_count={resultCount} status={status}{error}";
+    }
+
+    private static string FormatProviderDiagnostic( SearchProviderDiagnostic diagnostic )
+    {
+        var error = diagnostic.ErrorType is null ? string.Empty : $" error_type={diagnostic.ErrorType}";
+
+        return $"event=provider.{diagnostic.Outcome} provider={diagnostic.ProviderId} " +
+               $"duration_ms={diagnostic.DurationMilliseconds} " +
+               $"result_count={diagnostic.ResultCount}{error}";
     }
 
     public static void LogIndexDiagnostic( IndexDiagnostic diagnostic )

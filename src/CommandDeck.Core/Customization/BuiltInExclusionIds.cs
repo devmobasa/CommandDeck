@@ -27,6 +27,8 @@ public static class BuiltInExclusionIds
     public const string SteamCaches = "steam-caches";
     public const string StateHome = "xdg-state";
     public const string NpmLogs = "npm-logs";
+    public const string NvidiaCaches = "nvidia-caches";
+    public const string VscodeLogs = "vscode-logs";
 
     public const string CargoRegistry = "cargo-registry";
     public const string CargoGit = "cargo-git";

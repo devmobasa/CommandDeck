@@ -36,11 +36,19 @@ public sealed partial class HeyProvider
             get;
             set;
         }
+
+        public bool Cancelling
+        {
+            get;
+            set;
+        }
     }
 
     private async ValueTask<HeyListing> CachedAsync( string key, TimeSpan lifetime, bool pause, Func<CancellationToken, ValueTask<HeyListing>> read,
         CancellationToken cancellationToken )
     {
+        cancellationToken.ThrowIfCancellationRequested( );
+
         var cached = TryGetCached( key );
         if ( cached is not null )
         {
@@ -56,6 +64,7 @@ public sealed partial class HeyProvider
                 .ConfigureAwait( false );
         }
 
+        cancellationToken.ThrowIfCancellationRequested( );
         var (listing, pending, started) = Join( key );
 
         if ( listing is not null )
@@ -142,10 +151,18 @@ public sealed partial class HeyProvider
         }
         finally
         {
+            bool disposeStop;
+
             lock ( _cacheGate )
             {
                 pending.Finished = true;
                 Forget( key, pending );
+                disposeStop = !pending.Cancelling;
+            }
+
+            if ( disposeStop )
+            {
+                pending.Stop.Dispose( );
             }
         }
     }
@@ -162,10 +179,29 @@ public sealed partial class HeyProvider
             }
 
             Forget( key, pending );
+            pending.Cancelling = true;
         }
 
         // Outside the lock: stopping hey runs its cancellation callbacks here.
-        pending.Stop.Cancel( );
+        try
+        {
+            pending.Stop.Cancel( );
+        }
+        finally
+        {
+            bool disposeStop;
+
+            lock ( _cacheGate )
+            {
+                pending.Cancelling = false;
+                disposeStop = pending.Finished;
+            }
+
+            if ( disposeStop )
+            {
+                pending.Stop.Dispose( );
+            }
+        }
     }
 
     private void Forget( string key, PendingRead pending )

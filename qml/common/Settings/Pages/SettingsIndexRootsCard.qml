@@ -47,6 +47,7 @@ SettingsCard {
 
   Connections {
     target: card.Window.window
+    enabled: card.visible && card.pendingFocusId.length > 0
     function onActiveFocusItemChanged() {
       const focused = card.Window.window.activeFocusItem
       // Delegate destruction falls back to the window. A new tab stop means

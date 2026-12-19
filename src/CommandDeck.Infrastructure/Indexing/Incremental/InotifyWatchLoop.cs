@@ -44,7 +44,21 @@ internal sealed class InotifyWatchLoop : IDisposable
 
         while ( !_stopping )
         {
-            if ( _system.Poll( descriptors, readable ) < 0 || readable[^1] || _stopping )
+            var pollResult = _system.Poll( descriptors, readable );
+            if ( pollResult < 0 )
+            {
+                if ( !_stopping )
+                {
+                    foreach ( var watcher in _watchers )
+                    {
+                        watcher.ReportLostEvents( );
+                    }
+                }
+
+                return;
+            }
+
+            if ( readable[^1] || _stopping )
             {
                 return;
             }

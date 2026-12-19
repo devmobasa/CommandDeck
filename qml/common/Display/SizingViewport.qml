@@ -65,8 +65,12 @@ Rectangle {
   }
 
   property Connections focusEvents: Connections {
-    target: root.Window.window
+    target: root.visible && viewport.interactive ? root.Window.window : null
     function onActiveFocusItemChanged() { root.reveal(root.Window.window.activeFocusItem) }
+  }
+
+  property Connections animationEvents: Connections {
+    target: root.visible && root.revealPending ? root.Window.window : null
     function onAfterAnimating() {
       if (!root.revealPending) return
       root.revealPending = false

@@ -105,7 +105,7 @@ public static partial class Program
         await client.RenameTabAsync( "w1:t1", "private name", CancellationToken.None );
         Equal( "event=herdr.command_failed command=\"tab rename\" outcome=exit exit_code=1 error=\"not running\"", lines.Single( ) );
 
-        // A stopped server can fail every search: the same failure logs once a minute.
+        // Plain text without the structured error code still warns once a minute.
         await client.RenameTabAsync( "w1:t1", "private name", CancellationToken.None );
         Equal( 1, lines.Count );
         clock.Now += TimeSpan.FromSeconds( 61 );
@@ -127,6 +127,67 @@ public static partial class Program
         await new HerdrClient( new HerdrFake( ).Runner, static ( ) => true, log: lines.Add ).GetStatusAsync( CancellationToken.None );
         Equal( logged, lines.Count );
         await new HerdrClient( fake.Runner, static ( ) => true ).GetStatusAsync( CancellationToken.None );
+    }
+
+    private const string HerdrStoppedError = """{"id":"cli:workspace:list","error":{"code":"server_not_running","message":"x"}}""";
+
+    private static async Task HerdrClientReportsEachStopOnceAsync( )
+    {
+        KeybindingClock clock = new( );
+        List<string> warnings = [];
+        List<string> notices = [];
+        var stopped = HerdrResult( "", 1, HerdrStoppedError );
+        var result = stopped;
+        HerdrFake fake = new( ) { Respond = _ => result };
+        HerdrClient client = new( fake.Runner, static ( ) => true, log: warnings.Add, time: clock, notice: notices.Add );
+
+        await client.ListAsync( default );
+        clock.Now += TimeSpan.FromMinutes( 2 );
+        await client.ListAsync( default );
+        Equal( 4, fake.Calls.Count );
+        Equal( 0, warnings.Count );
+        Equal( "event=herdr.unavailable reason=server_not_running", notices.Single( ) );
+
+        result = HerdrResult( HerdrStatusStoppedJson );
+        Equal( HerdrAvailability.Stopped, (await client.GetStatusAsync( default )).Availability );
+        result = stopped;
+        await client.ListAsync( default );
+        Equal( 1, notices.Count );
+
+        result = HerdrResult( HerdrStatusRunningJson );
+        await client.GetStatusAsync( default );
+        Equal( 1, notices.Count );
+
+        result = stopped;
+        await client.ListAsync( default );
+        Equal( 0, warnings.Count );
+        Equal( 2, notices.Count );
+        Equal( notices[0], notices[1] );
+    }
+
+    private static async Task HerdrClientWarnsOnOtherFailuresAsync( )
+    {
+        List<string> warnings = [];
+        List<string> notices = [];
+        ProcessResult[] failures =
+        [
+            HerdrResult( "", 2, HerdrStoppedError ),
+            HerdrResult( "", 1, """{"error":{"code":"protocol_mismatch"}}""" ),
+            new( ) { ExitCode = 1, StandardOutput = "", StandardError = HerdrStoppedError, TimedOut = true },
+            new( ) { ExitCode = 1, StandardOutput = "", StandardError = HerdrStoppedError, OutputLimitExceeded = true }
+        ];
+
+        foreach ( var failure in failures )
+        {
+            HerdrFake fake = new( ) { Respond = _ => failure };
+            HerdrClient client = new( fake.Runner, static ( ) => true, log: warnings.Add, notice: notices.Add );
+            await client.GetStatusAsync( default );
+        }
+
+        Equal( 0, notices.Count );
+        Equal( failures.Length, warnings.Count );
+        True( warnings[2].Contains( "outcome=timeout", StringComparison.Ordinal ) );
+        True( warnings[3].Contains( "outcome=limit", StringComparison.Ordinal ) );
     }
 
     private static async Task HerdrClientReportsTypedFailuresAsync( )

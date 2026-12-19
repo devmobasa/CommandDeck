@@ -16,7 +16,9 @@ DesktopIntegration {
   windowToplevels: Hyprland.toplevels
     ? Hyprland.toplevels.values
     : []
-  workspacePreviewBackend: WorkspacePreviewHyprland { }
+  workspacePreviewBackend: WorkspacePreviewHyprland {
+    active: root.launcherOpened
+  }
   workspaceSnapshotLifecycle: WorkspaceSnapshotLifecycle {
     enabled: root.workspaceSnapshotsEnabled
     capability: root.shell && root.shell.workspaceCaptureState !== undefined
@@ -43,6 +45,7 @@ DesktopIntegration {
 
   property Connections toplevelEvents: Connections {
     target: Hyprland.toplevels
+    enabled: root.launcherOpened
 
     function onValuesChanged() {
       root.windowsChanged()

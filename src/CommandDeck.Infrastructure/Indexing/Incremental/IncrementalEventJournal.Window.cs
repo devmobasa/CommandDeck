@@ -88,7 +88,7 @@ internal sealed partial class IncrementalEventJournal
                     FlushUnsettled( );
                     if ( syncedVersion == _checkpointVersion )
                     {
-                        CloseWindow( durable: true );
+                        CloseWindow( durable: false );
                     }
                 }
                 catch ( Exception exception ) when ( exception is IOException or UnauthorizedAccessException )
@@ -97,6 +97,7 @@ internal sealed partial class IncrementalEventJournal
                 }
             }
 
+            CloseJournalWriter( );
             _tail?.Dispose( );
             _ownerLease?.Dispose( );
             _ownerLease = null;
@@ -156,7 +157,7 @@ internal sealed partial class IncrementalEventJournal
     private void SettleWindow( )
     {
         FlushUnsettled( );
-        CloseWindow( durable: true );
+        CloseWindow( durable: false );
     }
 
     private void FlushUnsettled( )
@@ -195,8 +196,12 @@ internal sealed partial class IncrementalEventJournal
 
     private void FlushJournal( )
     {
-        using var stream = OpenPrivateFile( _journalPath, FileMode.Append, FileAccess.Write, FileShare.Read );
+        if ( _journalLines == 0 && _journalWriter is { Length: 0 } )
+        {
+            return;
+        }
 
+        var stream = EnsureJournalWriter( );
         _flushToDisk( stream );
     }
 

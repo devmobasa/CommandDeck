@@ -38,6 +38,15 @@ public static partial class Program
             await using SqliteCatalog catalog = new( new StorageOptions { DatabasePath = database } );
             await catalog.ReplaceAllAsync( DriftItems( ), null, CancellationToken.None );
 
+            async Task<long> CacheSizeAsync( )
+            {
+                await using var connection = await catalog.OpenAsync( CancellationToken.None );
+                await using var command = connection.CreateCommand( );
+                command.CommandText = "PRAGMA main.cache_size;";
+                return ( long ) (await command.ExecuteScalarAsync( ))!;
+            }
+
+            var cache = await CacheSizeAsync( );
             foreach ( (var sql, var counts) in drifts )
             {
                 await using ( var connection = await catalog.OpenAsync( CancellationToken.None ) )
@@ -48,6 +57,8 @@ public static partial class Program
                 }
 
                 var detected = await catalog.CheckIntegrityAsync( CancellationToken.None );
+                Equal( cache, await CacheSizeAsync( ) );
+                True( detected is { SqliteIntegrityMilliseconds: >= 0, ProjectionConsistencyMilliseconds: >= 0 } );
                 var messages = string.Join( ' ', detected.Messages );
                 True( detected is { Succeeded: false, RebuildRequired: true }, $"drift detected: {sql}" );
                 True( messages.Contains( $"items=3, {counts}.", StringComparison.Ordinal ), $"expected {counts}: {messages}" );

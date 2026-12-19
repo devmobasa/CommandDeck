@@ -82,15 +82,35 @@ public sealed class ProcessProvider : ICommandProvider
     private List<SearchResult> List( string text, int limit, CancellationToken cancellationToken )
     {
         var entries = OrderProcesses( cancellationToken );
-        List<SearchResult> results = [];
-        for ( var rank = 0; rank < entries.Length && results.Count < limit; rank++ )
+        if ( text.Length == 0 )
+        {
+            var count = Math.Min( entries.Length, limit );
+            List<SearchResult> browse = new( count );
+            for ( var rank = 0; rank < count; rank++ )
+            {
+                browse.Add( BuildRow( entries[rank], BrowseScore - (rank * RankStep) ) );
+            }
+
+            return browse;
+        }
+
+        List<(ProcessEntry Entry, double Score)> matches = [];
+        for ( var rank = 0; rank < entries.Length; rank++ )
         {
             var entry = entries[rank];
-            var score = text.Length == 0 ? BrowseScore : Match( text, entry );
+            var score = Match( text, entry );
             if ( score > 0 )
             {
-                results.Add( BuildRow( entry, score - (rank * RankStep) ) );
+                matches.Add( (entry, score - (rank * RankStep)) );
             }
+        }
+
+        matches.Sort( static ( left, right ) => right.Score.CompareTo( left.Score ) );
+        var selected = Math.Min( matches.Count, limit );
+        List<SearchResult> results = new( selected );
+        for ( var index = 0; index < selected; index++ )
+        {
+            results.Add( BuildRow( matches[index].Entry, matches[index].Score ) );
         }
 
         return results;

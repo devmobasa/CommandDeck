@@ -11,9 +11,10 @@ public static class StdioBridge
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource( cancellationToken );
         using var standardInput = Console.OpenStandardInput( );
         BoundedLineReader input = new( standardInput, ProtocolLimits.MaximumRequestBytes );
+        using SemaphoreSlim stdoutLock = new( 1, 1 );
         BridgeState state = new( );
-        var responses = PumpResponsesAsync( client, state, lifetime.Token );
-        var requests = PumpRequestsAsync( client, input, state, lifetime.Token );
+        var responses = PumpResponsesAsync( client, stdoutLock, state, lifetime.Token );
+        var requests = PumpRequestsAsync( client, input, stdoutLock, state, lifetime.Token );
 
         try
         {
@@ -53,7 +54,8 @@ public static class StdioBridge
         return 0;
     }
 
-    private static async Task PumpRequestsAsync( UnixProtocolClient client, BoundedLineReader input, BridgeState state, CancellationToken cancellationToken )
+    private static async Task PumpRequestsAsync( UnixProtocolClient client, BoundedLineReader input, SemaphoreSlim stdoutLock, BridgeState state,
+        CancellationToken cancellationToken )
     {
         try
         {
@@ -69,7 +71,7 @@ public static class StdioBridge
                 }
                 catch ( Exception exception ) when ( exception is InvalidDataException or PayloadTooLargeException )
                 {
-                    await WriteErrorAsync( exception.Message, cancellationToken )
+                    await WriteErrorAsync( stdoutLock, exception.Message, cancellationToken )
                         .ConfigureAwait( false );
 
                     continue;
@@ -93,7 +95,7 @@ public static class StdioBridge
                 }
                 catch ( Exception exception ) when ( exception is System.Text.Json.JsonException or InvalidOperationException )
                 {
-                    await WriteErrorAsync( exception.Message, cancellationToken )
+                    await WriteErrorAsync( stdoutLock, exception.Message, cancellationToken )
                         .ConfigureAwait( false );
 
                     continue;
@@ -126,41 +128,95 @@ public static class StdioBridge
         }
     }
 
-    private static async Task PumpResponsesAsync( UnixProtocolClient client, BridgeState state, CancellationToken cancellationToken )
+    private static async Task PumpResponsesAsync( UnixProtocolClient client, SemaphoreSlim stdoutLock, BridgeState state,
+        CancellationToken cancellationToken )
     {
         await foreach ( var response in client
                            .ReadRawMessagesAsync( cancellationToken )
                            .ConfigureAwait( false ) )
         {
+            await WriteLineLockedAsync( stdoutLock, response, cancellationToken )
+                .ConfigureAwait( false );
+
+            if ( IsDoneMessage( response ) )
+            {
+                state.RequestFinished( );
+            }
+        }
+    }
+
+    private static bool IsDoneMessage( string response )
+    {
+        if ( !response.Contains( ProtocolMessageTypes.Done, StringComparison.Ordinal ) )
+        {
+            return false;
+        }
+
+        try
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes( response );
+            System.Text.Json.Utf8JsonReader reader = new( bytes );
+            if ( !reader.Read( ) || reader.TokenType != System.Text.Json.JsonTokenType.StartObject )
+            {
+                return false;
+            }
+
+            while ( reader.Read( ) && reader.TokenType != System.Text.Json.JsonTokenType.EndObject )
+            {
+                if ( reader.TokenType != System.Text.Json.JsonTokenType.PropertyName )
+                {
+                    continue;
+                }
+
+                var isType = reader.ValueTextEquals( "type"u8 );
+                if ( !reader.Read( ) )
+                {
+                    return false;
+                }
+
+                if ( isType )
+                {
+                    return reader.TokenType == System.Text.Json.JsonTokenType.String && reader.ValueTextEquals( "done"u8 );
+                }
+
+                reader.TrySkip( );
+            }
+        }
+        catch ( System.Text.Json.JsonException )
+        {
+        }
+
+        return false;
+    }
+
+    private static async ValueTask WriteErrorAsync( SemaphoreSlim stdoutLock, string message, CancellationToken cancellationToken )
+    {
+        var response = ProtocolJson.SerializeMessage( new ProtocolMessage { RequestId = 0, Type = ProtocolMessageTypes.Error, Error = message } );
+
+        await WriteLineLockedAsync( stdoutLock, response, cancellationToken )
+            .ConfigureAwait( false );
+    }
+
+    private static async ValueTask WriteLineLockedAsync( SemaphoreSlim stdoutLock, string line, CancellationToken cancellationToken )
+    {
+        await stdoutLock
+            .WaitAsync( cancellationToken )
+            .ConfigureAwait( false );
+
+        try
+        {
             await Console
-                .Out.WriteLineAsync( response.AsMemory( ), cancellationToken )
+                .Out.WriteLineAsync( line.AsMemory( ), cancellationToken )
                 .ConfigureAwait( false );
 
             await Console
                 .Out.FlushAsync( cancellationToken )
                 .ConfigureAwait( false );
-
-            try
-            {
-                var message = System.Text.Json.JsonSerializer.Deserialize( response, CommandDeckJsonContext.Default.ProtocolMessage );
-                if ( message?.Type == ProtocolMessageTypes.Done )
-                {
-                    state.RequestFinished( );
-                }
-            }
-            catch ( System.Text.Json.JsonException )
-            {
-            }
         }
-    }
-
-    private static async ValueTask WriteErrorAsync( string message, CancellationToken cancellationToken )
-    {
-        var response = ProtocolJson.SerializeMessage( new ProtocolMessage { RequestId = 0, Type = ProtocolMessageTypes.Error, Error = message } );
-
-        await Console
-            .Out.WriteLineAsync( response.AsMemory( ), cancellationToken )
-            .ConfigureAwait( false );
+        finally
+        {
+            stdoutLock.Release( );
+        }
     }
 
     private sealed class BridgeState

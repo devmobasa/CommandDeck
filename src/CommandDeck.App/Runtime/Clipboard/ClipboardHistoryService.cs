@@ -134,16 +134,7 @@ public sealed partial class ClipboardHistoryService(
                 throw new InvalidOperationException( "Clipboard cursor does not belong to this query." );
             }
 
-            List<ClipboardEntrySummary> page = [];
-            while ( session.Offset < session.Entries.Count && page.Count < Math.Clamp( limit, 1, MaximumPageSize ) )
-            {
-                var identity = session.Entries[session.Offset++];
-                var document = store.ReadDocument( identity.Id, identity.Incarnation );
-                if ( document is not null )
-                {
-                    page.Add( document.Summary );
-                }
-            }
+            var page = store.ReadSummariesPage( session.Entries, ref session.Offset, Math.Clamp( limit, 1, MaximumPageSize ), prune: cursor is not null );
 
             session.Cursor = GetNextClipboardCursor( session );
             var revision = store.StoreRevision;

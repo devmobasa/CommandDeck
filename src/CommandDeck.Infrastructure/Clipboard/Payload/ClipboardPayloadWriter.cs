@@ -85,7 +85,9 @@ internal sealed class ClipboardPayloadWriter(
 
             try
             {
-                lease.Stream.Flush( flushToDisk: true );
+                // Flush userspace buffer to the kernel page cache; ClipboardPayloadDirectory.Publish
+                // fsyncs the staging file immediately before its atomic renameat2.
+                lease.Stream.Flush( );
                 lease.Dispose( );
 
                 ClipboardCompletedPayload payload = new( id, offer, _length, Convert.ToHexStringLower( _hash.GetHashAndReset( ) ) );
